@@ -92,9 +92,24 @@ FACILITY_GROUPS = {
 }
 
 ARRT = 8                 # arrondissement cible
-COOL_DIST_M = 30.0       # rayon de fraîcheur (m)
+COOL_DIST_M = 30.0       # rayon de fraîcheur parc/eau (m)
+TREE_R_M = 20.0          # rayon de comptage des arbres autour d'une rue (m)
+BUFFER_M = 120.0         # marge autour du 8e : capte les espaces frais limitrophes
 FLOOR_HEIGHT_M = 3.0     # hauteur estimée par niveau (m)
 LAT0 = 48.873            # latitude de référence pour la projection métrique
+
+# Jeux de données "points" (format Opendatasoft : liste d'enregistrements avec
+# geo_point_2d). Fichier brut local sinon téléchargement geojson officiel.
+POINT_SRC = {
+    "fontaines": os.path.join(RAW_DIR, "c8896436-fontaines-a-boire.json"),
+    "refuges": os.path.join(RAW_DIR, "f1e7aa7e-ilots-de-fraicheur-equipements-activites.json"),
+    "canopee": os.path.join(RAW_DIR, "7acd6963-arbres-plantes-hors-peuplement-forestier.json"),
+}
+POINT_URL = {
+    "fontaines": "fontaines-a-boire",
+    "refuges": "ilots-de-fraicheur-equipements-activites",
+    "canopee": "arbres-plantes-hors-peuplement-forestier",
+}
 
 
 # --------------------------------------------------------------------------- #
@@ -183,6 +198,30 @@ def centroid(geom):
     return xs / n, ys / n
 
 
+def line_bearing(pts):
+    """Orientation moyenne (cap 0-180°, non orientée) d'une polyligne.
+
+    On moyenne les directions des segments (pondérées par leur longueur) via la
+    technique de l'angle doublé, car une rue et son inverse ont le même axe.
+    0° = Nord-Sud, 90° = Est-Ouest.
+    """
+    sx = sy = 0.0
+    for i in range(len(pts) - 1):
+        ax, ay = to_m(pts[i][0], pts[i][1])
+        bx, by = to_m(pts[i + 1][0], pts[i + 1][1])
+        dx, dy = bx - ax, by - ay
+        length = math.hypot(dx, dy)
+        if length == 0:
+            continue
+        ang = math.atan2(dx, dy)          # 0 = Nord, 90° = Est
+        sx += length * math.cos(2 * ang)
+        sy += length * math.sin(2 * ang)
+    if sx == 0 and sy == 0:
+        return 0.0
+    bearing = math.degrees(math.atan2(sy, sx)) / 2.0
+    return bearing % 180.0
+
+
 def dist_point_seg_m(px, py, ax, ay, bx, by):
     """Distance (m) d'un point P au segment AB, le tout en coordonnées projetées (m)."""
     dx, dy = bx - ax, by - ay
@@ -234,6 +273,34 @@ def get_source(key):
     url = EXPORT.format(ds=SRC_URL[key])
     print(f"  (fichier local absent -> téléchargement source {SRC_URL[key]})")
     return fetch_json(url, timeout=300)
+
+
+def get_points(key):
+    """Charge une source "points" -> liste de (lon, lat, props).
+
+    Fichier brut local (format ODS : liste d'enregistrements avec geo_point_2d)
+    si présent, sinon téléchargement geojson officiel (FeatureCollection).
+    """
+    path = POINT_SRC[key]
+    out = []
+    if os.path.exists(path):
+        print(f"  (fichier local : {os.path.basename(path)})")
+        for rec in load_json(path):
+            gp = rec.get("geo_point_2d") or {}
+            lon, lat = gp.get("lon"), gp.get("lat")
+            if lon is not None and lat is not None:
+                rec.pop("geo_shape", None)
+                out.append((lon, lat, rec))
+    else:
+        url = EXPORT.format(ds=POINT_URL[key])
+        print(f"  (fichier local absent -> téléchargement source {POINT_URL[key]})")
+        fc = fetch_json(url, timeout=300)
+        for f in fc.get("features", []):
+            g = f.get("geometry") or {}
+            if g.get("type") == "Point":
+                lon, lat = g["coordinates"][0], g["coordinates"][1]
+                out.append((lon, lat, f.get("properties", {})))
+    return out
 
 
 def fetch_json(url, timeout=180):
@@ -288,6 +355,33 @@ def main():
     def in_8e_point(lon, lat):
         return point_in_polygon(lon, lat, rings8)
 
+    # Arêtes de la limite (en m) + index, pour tester la proximité de la bordure.
+    bnd_edges = []
+    for ring in rings8:
+        pm = [to_m(p[0], p[1]) for p in ring]
+        for i in range(len(pm) - 1):
+            bnd_edges.append((pm[i][0], pm[i][1], pm[i + 1][0], pm[i + 1][1]))
+    bnd_grid = Grid(BUFFER_M)
+    for e in bnd_edges:
+        bnd_grid.add((e[0] + e[2]) / 2, (e[1] + e[3]) / 2, e)
+
+    def near_8e(lon, lat, buf=BUFFER_M):
+        """Dans le 8e, ou à moins de `buf` mètres de sa limite (effet de bord)."""
+        if in_8e_point(lon, lat):
+            return True
+        xm, ym = to_m(lon, lat)
+        for _, _, e in bnd_grid.near(xm, ym, buf + BUFFER_M):
+            if dist_point_seg_m(xm, ym, e[0], e[1], e[2], e[3]) <= buf:
+                return True
+        return False
+
+    def feat_near_8e(geom, buf=BUFFER_M):
+        """Garde un polygone/ligne si un de ses sommets est dans le 8e+marge."""
+        for lon, lat in iter_coords(geom):
+            if near_8e(lon, lat, buf):
+                return True
+        return False
+
     # 2) Bâti du 8e (API, déjà filtré n_ar=8) -> hauteurs --------------------
     print("\n2) Bâti du 8e (récupéré filtré, jamais stocké en entier)")
     bati = fetch_json(URL_BATI)
@@ -311,12 +405,14 @@ def main():
     for f in ev["features"]:
         props = f["properties"]
         cp = str(props.get("adresse_codepostal") or "")
-        c = centroid(f.get("geometry"))
-        keep = cp == "75008" or (c and in_8e_point(c[0], c[1]))
-        if keep:
+        g = f.get("geometry")
+        c = centroid(g)
+        inside = cp == "75008" or (c and in_8e_point(c[0], c[1]))
+        if inside or feat_near_8e(g):
             f["properties"] = slim(props, [
                 "nom_ev", "type_ev", "categorie", "surface_totale_reelle",
             ])
+            f["properties"]["in_8e"] = bool(inside)
             ev_feats.append(f)
     write_fc("espaces_verts_8e.geojson", ev_feats)
 
@@ -327,13 +423,15 @@ def main():
     for f in il["features"]:
         props = f["properties"]
         ar = str(props.get("arrondissement") or "")
-        c = centroid(f.get("geometry"))
-        keep = ar == "75008" or (c and in_8e_point(c[0], c[1]))
-        if keep:
+        g = f.get("geometry")
+        c = centroid(g)
+        inside = ar == "75008" or (c and in_8e_point(c[0], c[1]))
+        if inside or feat_near_8e(g):
             f["properties"] = slim(props, [
                 "nom", "type", "categorie", "statut_ouverture",
                 "proportion_vegetation_haute",
             ])
+            f["properties"]["in_8e"] = bool(inside)
             il_feats.append(f)
     write_fc("ilots_fraicheur_8e.geojson", il_feats)
 
@@ -346,7 +444,7 @@ def main():
         a = str(props.get("com_arrondissement") or "")
         g = f.get("geometry")
         c = centroid(g)
-        keep = a == "8" or (c and in_8e_point(c[0], c[1]))
+        keep = a == "8" or (c and near_8e(c[0], c[1]))
         if keep:
             f["properties"] = slim(props, [
                 "com_nom_usuel", "com_nom_latin", "arbres_hauteurenm",
@@ -355,42 +453,88 @@ def main():
             ar_feats.append(f)
     write_fc("arbres_8e.geojson", ar_feats)
 
-    # --- Points "frais" pour le test de proximité (sommets parcs/ilots + arbres)
-    cool_edges = []   # segments (en m) des contours frais
-    cool_pts = []     # points frais (arbres) en m
+    # 5b) Canopée (arbres de rue) : source de fraîcheur + couche d'affichage --
+    print("\n5b) Canopée (arbres)")
+    tree_m = []           # positions des arbres (m) : canopée + remarquables
+    canopee_feats = []
+    for lon, lat, props in get_points("canopee"):
+        if not near_8e(lon, lat):
+            continue
+        tree_m.append(to_m(lon, lat))
+        canopee_feats.append({
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [lon, lat]},
+            "properties": {
+                "espece": props.get("libellefrancais") or props.get("espece"),
+                "hauteur": props.get("hauteurenm"),
+            },
+        })
+    for f in ar_feats:    # les arbres remarquables comptent aussi
+        for lon, lat in iter_coords(f["geometry"]):
+            tree_m.append(to_m(lon, lat))
+    write_fc("canopee_8e.geojson", canopee_feats)
+
+    # 5c) Fontaines à boire (affichage : points de rafraîchissement) ---------
+    print("\n5c) Fontaines à boire")
+    font_feats = []
+    for lon, lat, props in get_points("fontaines"):
+        if not near_8e(lon, lat):
+            continue
+        font_feats.append({
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [lon, lat]},
+            "properties": {
+                "voie": props.get("voie"), "modele": props.get("modele"),
+                "dispo": props.get("dispo"), "type": props.get("type_objet"),
+            },
+        })
+    write_fc("fontaines_8e.geojson", font_feats)
+
+    # 5d) Îlots de fraîcheur - équipements (refuges : piscines, lieux frais) --
+    print("\n5d) Îlots de fraîcheur - équipements")
+    ref_feats = []
+    for lon, lat, props in get_points("refuges"):
+        if not near_8e(lon, lat):
+            continue
+        ref_feats.append({
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": [lon, lat]},
+            "properties": {
+                "nom": props.get("nom"), "type": props.get("type"),
+                "adresse": props.get("adresse"),
+                "canicule": props.get("canicule_ouverture"),
+                "statut": props.get("statut_ouverture"),
+                "payant": props.get("payant"),
+            },
+        })
+    write_fc("ilots_equipements_8e.geojson", ref_feats)
+
+    # --- Index de proximité : contours parcs/ilots (eau/verdure) + arbres ----
+    park_edges = []
 
     def add_polygon_edges(geom):
         for ring in iter_rings(geom):
             pm = [to_m(p[0], p[1]) for p in ring]
             for i in range(len(pm) - 1):
-                cool_edges.append((pm[i][0], pm[i][1], pm[i + 1][0], pm[i + 1][1]))
+                park_edges.append((pm[i][0], pm[i][1], pm[i + 1][0], pm[i + 1][1]))
 
     for f in ev_feats:
         add_polygon_edges(f["geometry"])
     for f in il_feats:
         add_polygon_edges(f["geometry"])
-    for f in ar_feats:
-        for lon, lat in iter_coords(f["geometry"]):
-            cool_pts.append(to_m(lon, lat))
 
-    # Index des contours frais pour accélérer la proximité
-    cool_grid = Grid(COOL_DIST_M)
-    for idx, e in enumerate(cool_edges):
-        midx, midy = (e[0] + e[2]) / 2, (e[1] + e[3]) / 2
-        cool_grid.add(midx, midy, ("edge", idx))
-    for idx, p in enumerate(cool_pts):
-        cool_grid.add(p[0], p[1], ("pt", idx))
+    park_grid = Grid(COOL_DIST_M)
+    for idx, e in enumerate(park_edges):
+        park_grid.add((e[0] + e[2]) / 2, (e[1] + e[3]) / 2, idx)
+    tree_grid = Grid(TREE_R_M)
+    for idx, p in enumerate(tree_m):
+        tree_grid.add(p[0], p[1], idx)
 
-    def cool_distance_m(xm, ym):
+    def park_distance_m(xm, ym):
         best = float("inf")
-        for _, _, payload in cool_grid.near(xm, ym, COOL_DIST_M * 2):
-            kind, i = payload
-            if kind == "edge":
-                e = cool_edges[i]
-                d = dist_point_seg_m(xm, ym, e[0], e[1], e[2], e[3])
-            else:
-                p = cool_pts[i]
-                d = math.hypot(xm - p[0], ym - p[1])
+        for _, _, idx in park_grid.near(xm, ym, COOL_DIST_M * 2):
+            e = park_edges[idx]
+            d = dist_point_seg_m(xm, ym, e[0], e[1], e[2], e[3])
             if d < best:
                 best = d
         return best
@@ -412,24 +556,30 @@ def main():
         if not inside:
             continue
 
-        # Hauteur bâti voisine = max des bâtiments à < ~35 m des sommets
+        # Hauteur bâti voisine = max des bâtiments à < ~35 m des sommets ;
+        # park_dist = distance au parc/eau le + proche ; tree_ids = arbres < 20 m.
         h_max = 0.0
-        cool_d = float("inf")
+        park_d = float("inf")
+        tree_ids = set()
         for lon, lat in pts:
             xm, ym = to_m(lon, lat)
             for bxm, bym, bh in grid.near(xm, ym, 35.0):
                 if math.hypot(xm - bxm, ym - bym) <= 35.0 and bh > h_max:
                     h_max = bh
-            d = cool_distance_m(xm, ym)
-            if d < cool_d:
-                cool_d = d
+            d = park_distance_m(xm, ym)
+            if d < park_d:
+                park_d = d
+            for tx, ty, tid in tree_grid.near(xm, ym, TREE_R_M):
+                if math.hypot(xm - tx, ym - ty) <= TREE_R_M:
+                    tree_ids.add(tid)
 
         props = f["properties"]
         f["properties"] = {
             "nom": props.get("c_tvniv1") or props.get("n_sq_vo") or "",
             "h_bati": round(h_max, 1),
-            "cool": bool(cool_d <= COOL_DIST_M),
-            "cool_dist": round(cool_d, 1) if cool_d != float("inf") else None,
+            "bearing": round(line_bearing(pts), 1),
+            "park_dist": round(park_d, 1) if park_d != float("inf") else None,
+            "tree_n": len(tree_ids),
         }
         tv_feats.append(f)
     n_tv = write_fc("troncon_8e.geojson", tv_feats)
@@ -478,13 +628,18 @@ def main():
         fac_counts[grp] = write_fc(fname, fac[grp])
 
     # 8) meta ---------------------------------------------------------------
-    n_cool = sum(1 for f in tv_feats if f["properties"]["cool"])
+    n_cool = sum(1 for f in tv_feats
+                 if (f["properties"]["park_dist"] is not None
+                     and f["properties"]["park_dist"] <= COOL_DIST_M)
+                 or f["properties"]["tree_n"] >= 3)
     heights = [f["properties"]["h_bati"] for f in tv_feats]
     meta = {
         "arrondissement": "75008",
         "center": [48.8718, 2.3120],
         "params": {
             "cool_dist_m": COOL_DIST_M,
+            "tree_r_m": TREE_R_M,
+            "buffer_m": BUFFER_M,
             "floor_height_m": FLOOR_HEIGHT_M,
         },
         "counts": {
@@ -493,6 +648,9 @@ def main():
             "espaces_verts": len(ev_feats),
             "ilots_fraicheur": len(il_feats),
             "arbres": len(ar_feats),
+            "canopee": len(canopee_feats),
+            "fontaines": len(font_feats),
+            "ilots_equipements": len(ref_feats),
             "batiments_indexes": nb,
             "ecoles_maternelles": fac_counts["ecole_maternelle"],
             "ecoles_elementaires": fac_counts["ecole_elementaire"],

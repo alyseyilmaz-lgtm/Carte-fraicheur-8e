@@ -53,17 +53,24 @@
       </section>
 
       <section class="control">
-        <label>Légende — chaleur ressentie</label>
+        <label>Légende — chaleur ressentie (°C)</label>
         <div id="legendBar"></div>
-        <div class="legend-labels"><span id="legMin">—</span><span id="legMax">—</span></div>
+        <div id="legendTicks" class="legend-ticks"></div>
+        <div class="legend-cats">
+          <span>Frais</span><span>Confortable</span><span>Chaud</span>
+          <span>Très chaud</span><span>Extrême</span>
+        </div>
       </section>
 
       <section class="control">
         <label>Calques — environnement</label>
         <label class="chk"><input type="checkbox" id="layHeat" checked /> Rues (chaleur)</label>
-        <label class="chk"><input type="checkbox" id="layGreen" checked /> Espaces verts</label>
+        <label class="chk"><input type="checkbox" id="layGreen" checked /> Espaces verts <small>(8e + limitrophes)</small></label>
         <label class="chk"><input type="checkbox" id="layIlot" checked /> Îlots de fraîcheur</label>
-        <label class="chk"><input type="checkbox" id="layTree" checked /> Arbres remarquables</label>
+        <label class="chk"><input type="checkbox" id="layTree" checked /> 🌳 Arbres remarquables</label>
+        <label class="chk"><input type="checkbox" id="layCanopee" /> 🌿 Canopée (arbres de rue)</label>
+        <label class="chk"><input type="checkbox" id="layFontaine" checked /> 💧 Fontaines à boire</label>
+        <label class="chk"><input type="checkbox" id="layRefuge" checked /> ❄️ Refuges de fraîcheur</label>
       </section>
 
       <section class="control">

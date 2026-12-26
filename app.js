@@ -23,12 +23,18 @@ const SCENARIOS = {
 
 const ALGO = {
   bitume: 2.5,        // malus asphalte (°C), constant sur les rues
-  fraicheur: 4.5,     // bonus évapotranspiration (°C) si proche d'un espace frais
-  shadeMin: 2,        // modificateur d'ombre minimal (rue ombragée)
-  shadeMax: 12,       // modificateur d'ombre maximal (plein soleil, midi)
-  streetWidthM: 12,   // largeur indicative de rue pour le test d'ombre portée
+  fraicheurMax: 4.5,  // bonus maxi (°C) au contact d'un parc / point d'eau
+  coolDistM: 30,      // portée du bonus parc (m)
+  treeUnit: 0.45,     // bonus par arbre proche (°C)
+  treeCapN: 5,        // nb d'arbres au-delà duquel le bonus arbres plafonne
+  fraicheurCap: 5.5,  // bonus de fraîcheur total maxi (°C)
+  shadeMin: 2,        // modificateur d'ombre minimal (rue à l'ombre)
+  shadeSpan: 10,      // amplitude ombre -> plein soleil (shadeMin+shadeSpan = +12 midi)
+  streetWidthM: 16,   // largeur indicative de rue pour la part d'ombre portée
+  crossMin: 0.55,     // ombrage résiduel quand le soleil est dans l'axe de la rue
   sunPeakHour: 14,    // midi solaire approx. (été, heure légale)
   sunMaxElevDeg: 62,  // élévation solaire maxi (été à Paris)
+  dayWidth: 6.8,      // demi-amplitude de la course solaire (lissage jour)
 };
 
 // Échelle de couleurs : du frais (bleu/vert) au très chaud (rouge/violet)
@@ -52,44 +58,84 @@ const state = {
 };
 
 /* =============================== Modèle solaire ========================== */
+const DEG = Math.PI / 180;
 // Élévation du soleil (degrés), parabole centrée sur le midi solaire.
 function sunElevation(hour) {
-  const t = (hour - ALGO.sunPeakHour) / 6.5;
-  return Math.max(2, ALGO.sunMaxElevDeg * (1 - t * t));
+  const t = (hour - ALGO.sunPeakHour) / ALGO.dayWidth;
+  return Math.max(1.5, ALGO.sunMaxElevDeg * (1 - t * t));
 }
 // Azimut indicatif : Est le matin -> Sud à midi -> Ouest le soir.
 function sunAzimuth(hour) {
   return 95 + (hour - 8) * (265 - 95) / 12;
 }
+// Puissance du rayonnement direct (0..1), proportionnelle à sin(élévation),
+// normalisée à 1 au midi solaire. Faible le matin/soir même en plein soleil.
+function sunStrength(hour) {
+  const s = Math.sin(sunElevation(hour) * DEG) / Math.sin(ALGO.sunMaxElevDeg * DEG);
+  return Math.max(0, Math.min(1, s));
+}
 
 /* =============================== Algorithme ============================== */
 /**
- * Modificateur d'ombre.
- * On compare la longueur de l'ombre portée par le bâti voisin à la largeur de
- * la rue. Ombre longue (matin/soir, ou bâti haut sur rue étroite) => rue
- * ombragée (+2 °C). Ombre courte (soleil haut + bâti bas) => rue ensoleillée,
- * modificateur croissant avec l'élévation jusqu'à +12 °C en plein midi.
+ * Modificateur d'ombre — modèle CONTINU, orienté (rue-canyon).
+ *
+ * 1. Ombre portée par le bâti voisin : `h / tan(élévation)`.
+ * 2. Facteur d'orientation `cross` ∈ [crossMin, 1] : part de cette ombre qui
+ *    tombe EN TRAVERS de la rue. Dépend de l'angle entre l'axe de la rue et
+ *    l'azimut du soleil — soleil perpendiculaire à la rue -> ombre en travers
+ *    maximale (1) ; soleil dans l'axe -> la lumière s'engouffre dans le canyon,
+ *    ombrage résiduel seulement (crossMin).
+ * 3. Part de soleil `exposure` ∈ [0,1] = 1 − (ombre_en_travers / largeur).
+ * 4. Puissance du rayonnement `strength` ∈ [0,1] : hauteur du soleil.
+ *
+ * modificateur = shadeMin + shadeSpan · exposure · strength
+ *   -> rue à l'ombre : +2 °C ; rue ouverte en plein midi : +12 °C.
+ * Tous les facteurs varient continûment avec l'heure : pas de saut brutal.
  */
-function shadeModifier(hour, hBati) {
+function shadeModifier(hour, hBati, bearing) {
   const elevDeg = sunElevation(hour);
-  const elevRad = elevDeg * Math.PI / 180;
-  const shadowLen = hBati > 0 ? hBati / Math.tan(elevRad) : 0;
-  const shaded = hBati > 0 && shadowLen >= ALGO.streetWidthM;
+  const shadowLen = hBati > 0 ? hBati / Math.tan(elevDeg * DEG) : 0;
 
-  if (shaded) return { value: ALGO.shadeMin, sunlit: false, elevDeg };
+  // Angle aigu (0-90°) entre l'axe de la rue et la direction du soleil.
+  let align = Math.abs(sunAzimuth(hour) - (bearing || 0)) % 180;
+  if (align > 90) align = 180 - align;
+  const cross = ALGO.crossMin + (1 - ALGO.crossMin) * Math.sin(align * DEG);
 
-  // Ensoleillée : interpolation shadeMin -> shadeMax selon l'élévation solaire.
-  const f = Math.max(0, Math.min(1, elevDeg / ALGO.sunMaxElevDeg));
-  const value = ALGO.shadeMin + (ALGO.shadeMax - ALGO.shadeMin) * f;
-  return { value, sunlit: true, elevDeg };
+  const exposure = Math.max(0, Math.min(1, 1 - (shadowLen * cross) / ALGO.streetWidthM));
+  const strength = sunStrength(hour);
+  const value = ALGO.shadeMin + ALGO.shadeSpan * exposure * strength;
+  return { value, exposure, elevDeg, align, sunlit: exposure * strength > 0.45 };
+}
+
+/** Libellé d'orientation d'une rue (axe non orienté) à partir de son cap. */
+function orientationLabel(bearing) {
+  if (bearing == null) return "—";
+  const b = ((bearing % 180) + 180) % 180;
+  const dirs = [[0, "Nord-Sud"], [45, "NE-SO"], [90, "Est-Ouest"], [135, "NO-SE"], [180, "Nord-Sud"]];
+  let best = dirs[0];
+  for (const d of dirs) if (Math.abs(b - d[0]) < Math.abs(b - best[0])) best = d;
+  return best[1];
+}
+
+/**
+ * Bonus de fraîcheur = fraîcheur d'un parc/point d'eau proche (dégradée selon
+ * la distance) + ombrage/évapotranspiration des arbres de rue (selon leur
+ * nombre à proximité). Plafonné.
+ */
+function fraicheurBonus(props) {
+  const pd = props.park_dist;
+  const parkB = pd == null ? 0
+    : ALGO.fraicheurMax * Math.max(0, Math.min(1, 1 - pd / ALGO.coolDistM));
+  const treeB = ALGO.treeUnit * Math.min(props.tree_n || 0, ALGO.treeCapN);
+  return Math.min(ALGO.fraicheurCap, parkB + treeB);
 }
 
 /** Température ressentie d'un tronçon + détail des composantes. */
 function feltTemperature(props, hour, scenario) {
   const tBase = SCENARIOS[scenario].tBase;
-  const shade = shadeModifier(hour, props.h_bati || 0);
+  const shade = shadeModifier(hour, props.h_bati || 0, props.bearing);
   const bitume = ALGO.bitume;
-  const fraicheur = props.cool ? ALGO.fraicheur : 0;
+  const fraicheur = fraicheurBonus(props);
   const temp = tBase + shade.value + bitume - fraicheur;
   return { temp, tBase, shade, bitume, fraicheur };
 }
@@ -115,13 +161,22 @@ function colorForTemp(temp) {
   return `rgb(${last[0]},${last[1]},${last[2]})`;
 }
 
+// Repères numériques affichés sous la barre de couleur.
+const LEGEND_TICKS = [26, 30, 34, 38, 42, 46, 50, 53];
+
 function buildLegendGradient() {
   const stops = COLOR_STOPS.map(([p, c]) =>
     `rgb(${c[0]},${c[1]},${c[2]}) ${Math.round(p * 100)}%`).join(", ");
   document.getElementById("legendBar").style.background =
     `linear-gradient(90deg, ${stops})`;
-  document.getElementById("legMin").textContent = `${TEMP_MIN}°`;
-  document.getElementById("legMax").textContent = `${TEMP_MAX}°+`;
+
+  // Graduation chiffrée positionnée sur l'échelle de température.
+  const box = document.getElementById("legendTicks");
+  box.innerHTML = LEGEND_TICKS.map((t) => {
+    const pct = ((t - TEMP_MIN) / (TEMP_MAX - TEMP_MIN)) * 100;
+    const label = t === TEMP_MAX ? `${t}+` : `${t}`;
+    return `<span class="tick" style="left:${pct}%"><i></i>${label}</span>`;
+  }).join("");
 }
 
 /* =============================== Carte =================================== */
@@ -146,20 +201,25 @@ function streetStyle(feature) {
 function streetPopup(feature) {
   const p = feature.properties;
   const d = feltTemperature(p, state.hour, state.scenario);
+  const expoPct = Math.round(d.shade.exposure * 100);
   const tag = d.shade.sunlit
     ? '<span class="tag sun">Ensoleillée</span>'
-    : '<span class="tag shade">Ombragée</span>';
-  const cool = p.cool ? ' <span class="tag cool">Près d\'un espace frais</span>' : "";
+    : (d.shade.exposure < 0.25
+        ? '<span class="tag shade">Ombragée</span>'
+        : '<span class="tag part">Mi-ombre</span>');
+  const cool = d.fraicheur > 0 ? ' <span class="tag cool">Près d\'un espace frais</span>' : "";
   return `
     <div class="popup-title">Tronçon de rue ${tag}${cool}</div>
     <div class="popup-temp" style="color:${colorForTemp(d.temp)}">${d.temp.toFixed(1)} °C ressentis</div>
     <div class="popup-row"><span class="k">Base météo</span><span>${d.tBase} °C</span></div>
-    <div class="popup-row"><span class="k">Ombre / soleil</span><span>+${d.shade.value.toFixed(1)} °C</span></div>
+    <div class="popup-row"><span class="k">Ombre / soleil</span><span>+${d.shade.value.toFixed(1)} °C <small>(${expoPct}% au soleil)</small></span></div>
     <div class="popup-row"><span class="k">Bitume</span><span>+${d.bitume.toFixed(1)} °C</span></div>
     <div class="popup-row"><span class="k">Fraîcheur</span><span>${d.fraicheur ? "-" + d.fraicheur.toFixed(1) : "0.0"} °C</span></div>
     <hr style="border:none;border-top:1px solid #ddd;margin:6px 0" />
+    <div class="popup-row"><span class="k">Orientation de la rue</span><span>${orientationLabel(p.bearing)}</span></div>
     <div class="popup-row"><span class="k">Hauteur bâti voisin</span><span>${(p.h_bati || 0).toFixed(0)} m</span></div>
-    ${p.cool_dist != null ? `<div class="popup-row"><span class="k">Espace frais le + proche</span><span>${p.cool_dist} m</span></div>` : ""}
+    <div class="popup-row"><span class="k">Parc / eau le + proche</span><span>${p.park_dist != null ? p.park_dist + " m" : "> 30 m"}</span></div>
+    <div class="popup-row"><span class="k">Arbres à proximité</span><span>${p.tree_n || 0}</span></div>
   `;
 }
 
@@ -202,6 +262,27 @@ function facilityLayer(fc, kind) {
   });
 }
 
+/* -------------------- Points d'intérêt « fraîcheur » -------------------- */
+// Marqueur rond (fontaines, refuges) distinct des équipements en goutte.
+function poiLayer(fc, opt) {
+  return L.geoJSON(fc, {
+    pointToLayer: (f, latlng) => L.marker(latlng, {
+      riseOnHover: true,
+      icon: L.divIcon({
+        className: "poi-marker",
+        html: `<span class="poi-pin" style="--c:${opt.color}"><i>${opt.emoji}</i></span>`,
+        iconSize: [22, 22], iconAnchor: [11, 11], popupAnchor: [0, -11],
+      }),
+    }),
+    onEachFeature: (f, l) => {
+      const p = f.properties;
+      const lines = (opt.lines(p) || []).filter(Boolean)
+        .map((t) => `<div>${t}</div>`).join("");
+      l.bindPopup(`<div class="popup-title">${opt.emoji} ${opt.title(p)}</div>${lines}`);
+    },
+  });
+}
+
 /* ----------------------------- Chargement ------------------------------- */
 async function loadGeoJSON(path) {
   const r = await fetch(path);
@@ -212,7 +293,7 @@ async function loadGeoJSON(path) {
 async function init() {
   buildLegendGradient();
   try {
-    const [bound, troncons, verts, ilots, arbres,
+    const [bound, troncons, verts, ilots, arbres, canopee, fontaines, refuges,
            maternelles, elementaires, petiteEnfance, seniors, meta] =
       await Promise.all([
         loadGeoJSON("data/arrondissement_8e.geojson"),
@@ -220,6 +301,9 @@ async function init() {
         loadGeoJSON("data/espaces_verts_8e.geojson"),
         loadGeoJSON("data/ilots_fraicheur_8e.geojson"),
         loadGeoJSON("data/arbres_8e.geojson"),
+        loadGeoJSON("data/canopee_8e.geojson"),
+        loadGeoJSON("data/fontaines_8e.geojson"),
+        loadGeoJSON("data/ilots_equipements_8e.geojson"),
         loadGeoJSON("data/ecoles_maternelles_8e.geojson"),
         loadGeoJSON("data/ecoles_elementaires_8e.geojson"),
         loadGeoJSON("data/petite_enfance_8e.geojson"),
@@ -236,21 +320,43 @@ async function init() {
     }).addTo(map);
     map.fitBounds(boundary.getBounds(), { padding: [20, 20] });
 
-    // Espaces verts (parcs / jardins)
+    // Les entités limitrophes (hors 8e) sont dessinées en plus pâle.
+    const borderMark = (p) => p.in_8e === false
+      ? ' <span class="tag border">limitrophe</span>' : "";
+
+    // Espaces verts (parcs / jardins) — y compris ceux qui bordent le 8e
     state.layers.green = L.geoJSON(verts, {
-      style: { color: "#2e9e5b", weight: 1, fillColor: "#86d6a3", fillOpacity: 0.45 },
+      style: (f) => ({
+        color: "#2e9e5b", weight: 1, fillColor: "#86d6a3",
+        fillOpacity: f.properties.in_8e === false ? 0.22 : 0.45,
+        dashArray: f.properties.in_8e === false ? "3 3" : null,
+      }),
       onEachFeature: (f, l) => l.bindPopup(
-        `<div class="popup-title">${f.properties.nom_ev || "Espace vert"}</div>
+        `<div class="popup-title">${f.properties.nom_ev || "Espace vert"}${borderMark(f.properties)}</div>
          <div>${f.properties.type_ev || ""}</div>`),
     }).addTo(map);
 
     // Îlots de fraîcheur
     state.layers.ilot = L.geoJSON(ilots, {
-      style: { color: "#1f8fb0", weight: 1, fillColor: "#79d0e6", fillOpacity: 0.35 },
+      style: (f) => ({
+        color: "#1f8fb0", weight: 1, fillColor: "#79d0e6",
+        fillOpacity: f.properties.in_8e === false ? 0.18 : 0.35,
+        dashArray: f.properties.in_8e === false ? "3 3" : null,
+      }),
       onEachFeature: (f, l) => l.bindPopup(
-        `<div class="popup-title">${f.properties.nom || "Îlot de fraîcheur"}</div>
+        `<div class="popup-title">${f.properties.nom || "Îlot de fraîcheur"}${borderMark(f.properties)}</div>
          <div>${f.properties.type || ""}</div>`),
     }).addTo(map);
+
+    // Canopée : arbres de rue (petits points, sous les rues). Masqué par défaut.
+    state.layers.canopee = L.geoJSON(canopee, {
+      pointToLayer: (f, latlng) => L.circleMarker(latlng, {
+        radius: 2.2, color: "#2f9e4f", fillColor: "#43c463", fillOpacity: 0.85, weight: 0,
+      }),
+      onEachFeature: (f, l) => l.bindPopup(
+        `<div class="popup-title">🌿 ${f.properties.espece || "Arbre"}</div>
+         ${f.properties.hauteur ? `<div>Hauteur : ${f.properties.hauteur} m</div>` : ""}`),
+    });
 
     // Rues colorées par chaleur ressentie (au-dessus des zones)
     state.layers.heat = L.geoJSON(troncons, {
@@ -274,6 +380,21 @@ async function init() {
     state.layers.elementaire = facilityLayer(elementaires, "elementaire").addTo(map);
     state.layers.petiteEnfance = facilityLayer(petiteEnfance, "petiteEnfance").addTo(map);
     state.layers.senior = facilityLayer(seniors, "senior").addTo(map);
+
+    // Fontaines à boire (points de rafraîchissement)
+    state.layers.fontaine = poiLayer(fontaines, {
+      emoji: "💧", color: "#2b83ba",
+      title: (p) => "Fontaine à boire" + (p.modele ? ` — ${p.modele}` : ""),
+      lines: (p) => [p.voie, p.dispo ? `Disponibilité : ${p.dispo}` : ""],
+    }).addTo(map);
+
+    // Îlots de fraîcheur — équipements (refuges : piscines, lieux frais)
+    state.layers.refuge = poiLayer(refuges, {
+      emoji: "❄️", color: "#5a9fd4",
+      title: (p) => p.nom || "Îlot de fraîcheur",
+      lines: (p) => [p.type, p.adresse,
+        p.canicule && p.canicule !== "Non" ? `Ouverture canicule : ${p.canicule}` : ""],
+    }).addTo(map);
 
     renderStats(meta);
     updateSunInfo();
@@ -303,7 +424,7 @@ function renderStats(meta) {
   const c = meta.counts;
   document.getElementById("stats").innerHTML =
     `<b>${c.troncons}</b> tronçons de rue · <b>${c.troncons_frais}</b> à proximité d'un espace frais<br />` +
-    `<b>${c.espaces_verts}</b> espaces verts · <b>${c.ilots_fraicheur}</b> îlots de fraîcheur · <b>${c.arbres}</b> arbres remarquables<br />` +
+    `<b>${c.espaces_verts}</b> espaces verts · <b>${c.ilots_fraicheur}</b> îlots · 🌿 <b>${c.canopee}</b> arbres · 💧 <b>${c.fontaines}</b> fontaines · ❄️ <b>${c.ilots_equipements}</b> refuges<br />` +
     `🧸 <b>${c.ecoles_maternelles}</b> maternelles · 🏫 <b>${c.ecoles_elementaires}</b> élémentaires · 👶 <b>${c.petite_enfance}</b> crèches/haltes · 👵 <b>${c.seniors}</b> seniors<br />` +
     `Hauteur moyenne du bâti : <b>${meta.h_bati.mean} m</b> (max ${meta.h_bati.max} m, ${c.batiments_indexes.toLocaleString("fr")} bâtiments analysés)`;
 }
@@ -323,6 +444,7 @@ document.querySelectorAll('input[name="scenario"]').forEach((r) =>
 
 const toggles = {
   layHeat: "heat", layGreen: "green", layIlot: "ilot", layTree: "tree",
+  layCanopee: "canopee", layFontaine: "fontaine", layRefuge: "refuge",
   layMaternelle: "maternelle", layElementaire: "elementaire",
   layPetiteEnfance: "petiteEnfance", laySenior: "senior",
 };

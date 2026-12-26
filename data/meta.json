@@ -6,14 +6,19 @@
   ],
   "params": {
     "cool_dist_m": 30.0,
+    "tree_r_m": 20.0,
+    "buffer_m": 120.0,
     "floor_height_m": 3.0
   },
   "counts": {
     "troncons": 1004,
-    "troncons_frais": 266,
-    "espaces_verts": 46,
-    "ilots_fraicheur": 11,
+    "troncons_frais": 332,
+    "espaces_verts": 60,
+    "ilots_fraicheur": 16,
     "arbres": 6,
+    "canopee": 753,
+    "fontaines": 42,
+    "ilots_equipements": 29,
     "batiments_indexes": 14569,
     "ecoles_maternelles": 6,
     "ecoles_elementaires": 7,
