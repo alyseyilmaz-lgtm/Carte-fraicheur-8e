@@ -63,6 +63,18 @@ html, body {
 }
 .control small { color: var(--muted); text-transform: none; letter-spacing: 0; }
 
+/* Languette d'heure : reste collée en haut quand on fait défiler la barre */
+#hourControl {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: var(--panel);
+  margin: -8px -18px 0;
+  padding: 10px 18px 12px;
+  border-bottom: 1px solid var(--border);
+  box-shadow: 0 8px 14px -10px rgba(0, 0, 0, .6);
+}
+
 /* Hour slider */
 .hour-display {
   font-size: 2rem;
