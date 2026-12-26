@@ -6,7 +6,9 @@ scénario météo (Normal / Canicule).
 
 Application 100 % statique : **HTML5 + CSS3 + JavaScript ES6**, cartographie via
 **Leaflet.js** (CDN) et fond de carte épuré **Esri World Light Gray Canvas**
-(gris clair, sans clé API). Aucun framework
+(gris clair, sans clé API), avec une couche d'**étiquettes** (noms de rues et
+de lieux) affichée au-dessus des rues colorées — de plus en plus de noms
+apparaissent en zoomant, activable via la case « Noms de rues ». Aucun framework
 ni outil de build.
 
 ## 🚀 Lancer l'application

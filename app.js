@@ -195,6 +195,16 @@ L.tileLayer(
   },
 ).addTo(map);
 
+// Noms de rues / lieux : calque d'étiquettes au-dessus des rues colorées mais
+// sous les marqueurs. Esri affiche de plus en plus de noms à mesure qu'on zoome.
+map.createPane("labels");
+map.getPane("labels").style.zIndex = 450;
+map.getPane("labels").style.pointerEvents = "none";
+state.layers.labels = L.tileLayer(
+  "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+  { pane: "labels", maxZoom: 19, maxNativeZoom: 16, opacity: 0.9 },
+).addTo(map);
+
 /* ----------------------------- Styles couches --------------------------- */
 function streetStyle(feature) {
   const { temp } = feltTemperature(feature.properties, state.hour, state.scenario);
@@ -447,6 +457,7 @@ document.querySelectorAll('input[name="scenario"]').forEach((r) =>
   }));
 
 const toggles = {
+  layLabels: "labels",
   layHeat: "heat", layGreen: "green", layIlot: "ilot", layTree: "tree",
   layCanopee: "canopee", layFontaine: "fontaine", layRefuge: "refuge",
   layMaternelle: "maternelle", layElementaire: "elementaire",
