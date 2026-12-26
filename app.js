@@ -163,6 +163,45 @@ function streetPopup(feature) {
   `;
 }
 
+/* -------------------- Équipements sensibles à la chaleur ---------------- */
+// Enfants et personnes âgées sont les publics les plus vulnérables aux fortes
+// chaleurs : on les localise pour repérer les sites exposés.
+const FACILITY_KINDS = {
+  maternelle:    { emoji: "🧸", color: "#e76f51", label: "École maternelle" },
+  elementaire:   { emoji: "🏫", color: "#e9924f", label: "École élémentaire" },
+  petiteEnfance: { emoji: "👶", color: "#c86fb0", label: "Crèche / halte-garderie" },
+  senior:        { emoji: "👵", color: "#6a5acd", label: "Personnes âgées / seniors" },
+};
+
+function facilityIcon(kind) {
+  const k = FACILITY_KINDS[kind];
+  return L.divIcon({
+    className: "fac-marker",
+    html: `<span class="fac-pin" style="--c:${k.color}"><i>${k.emoji}</i></span>`,
+    iconSize: [26, 26],
+    iconAnchor: [13, 13],
+    popupAnchor: [0, -12],
+  });
+}
+
+function facilityLayer(fc, kind) {
+  const k = FACILITY_KINDS[kind];
+  return L.geoJSON(fc, {
+    pointToLayer: (f, latlng) => L.marker(latlng, {
+      icon: facilityIcon(kind), riseOnHover: true,
+    }),
+    onEachFeature: (f, l) => {
+      const p = f.properties;
+      l.bindPopup(
+        `<div class="popup-title">${k.emoji} ${p.nom || k.label}</div>
+         <div style="color:${k.color};font-weight:600">${p.categorie || k.label}</div>
+         ${p.adresse ? `<div>${p.adresse}</div>` : ""}
+         ${p.url ? `<div><a href="${p.url}" target="_blank" rel="noopener">Fiche Paris.fr ↗</a></div>` : ""}`);
+      l.bindTooltip(p.nom || k.label, { direction: "top", offset: [0, -12] });
+    },
+  });
+}
+
 /* ----------------------------- Chargement ------------------------------- */
 async function loadGeoJSON(path) {
   const r = await fetch(path);
@@ -173,14 +212,20 @@ async function loadGeoJSON(path) {
 async function init() {
   buildLegendGradient();
   try {
-    const [bound, troncons, verts, ilots, arbres, meta] = await Promise.all([
-      loadGeoJSON("data/arrondissement_8e.geojson"),
-      loadGeoJSON("data/troncon_8e.geojson"),
-      loadGeoJSON("data/espaces_verts_8e.geojson"),
-      loadGeoJSON("data/ilots_fraicheur_8e.geojson"),
-      loadGeoJSON("data/arbres_8e.geojson"),
-      loadGeoJSON("data/meta.json"),
-    ]);
+    const [bound, troncons, verts, ilots, arbres,
+           maternelles, elementaires, petiteEnfance, seniors, meta] =
+      await Promise.all([
+        loadGeoJSON("data/arrondissement_8e.geojson"),
+        loadGeoJSON("data/troncon_8e.geojson"),
+        loadGeoJSON("data/espaces_verts_8e.geojson"),
+        loadGeoJSON("data/ilots_fraicheur_8e.geojson"),
+        loadGeoJSON("data/arbres_8e.geojson"),
+        loadGeoJSON("data/ecoles_maternelles_8e.geojson"),
+        loadGeoJSON("data/ecoles_elementaires_8e.geojson"),
+        loadGeoJSON("data/petite_enfance_8e.geojson"),
+        loadGeoJSON("data/seniors_8e.geojson"),
+        loadGeoJSON("data/meta.json"),
+      ]);
 
     state.troncons = troncons;
 
@@ -224,6 +269,12 @@ async function init() {
          ${f.properties.arbres_hauteurenm ? `<div>Hauteur : ${f.properties.arbres_hauteurenm} m</div>` : ""}`),
     }).addTo(map);
 
+    // Équipements sensibles à la chaleur (écoles, crèches, seniors)
+    state.layers.maternelle = facilityLayer(maternelles, "maternelle").addTo(map);
+    state.layers.elementaire = facilityLayer(elementaires, "elementaire").addTo(map);
+    state.layers.petiteEnfance = facilityLayer(petiteEnfance, "petiteEnfance").addTo(map);
+    state.layers.senior = facilityLayer(seniors, "senior").addTo(map);
+
     renderStats(meta);
     updateSunInfo();
   } catch (err) {
@@ -253,6 +304,7 @@ function renderStats(meta) {
   document.getElementById("stats").innerHTML =
     `<b>${c.troncons}</b> tronçons de rue · <b>${c.troncons_frais}</b> à proximité d'un espace frais<br />` +
     `<b>${c.espaces_verts}</b> espaces verts · <b>${c.ilots_fraicheur}</b> îlots de fraîcheur · <b>${c.arbres}</b> arbres remarquables<br />` +
+    `🧸 <b>${c.ecoles_maternelles}</b> maternelles · 🏫 <b>${c.ecoles_elementaires}</b> élémentaires · 👶 <b>${c.petite_enfance}</b> crèches/haltes · 👵 <b>${c.seniors}</b> seniors<br />` +
     `Hauteur moyenne du bâti : <b>${meta.h_bati.mean} m</b> (max ${meta.h_bati.max} m, ${c.batiments_indexes.toLocaleString("fr")} bâtiments analysés)`;
 }
 
@@ -271,6 +323,8 @@ document.querySelectorAll('input[name="scenario"]').forEach((r) =>
 
 const toggles = {
   layHeat: "heat", layGreen: "green", layIlot: "ilot", layTree: "tree",
+  layMaternelle: "maternelle", layElementaire: "elementaire",
+  layPetiteEnfance: "petiteEnfance", laySenior: "senior",
 };
 Object.entries(toggles).forEach(([id, key]) => {
   document.getElementById(id).addEventListener("change", (e) => {

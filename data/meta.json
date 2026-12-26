@@ -9,12 +9,16 @@
     "floor_height_m": 3.0
   },
   "counts": {
-    "troncons": 1001,
-    "troncons_frais": 265,
+    "troncons": 1004,
+    "troncons_frais": 266,
     "espaces_verts": 46,
     "ilots_fraicheur": 11,
     "arbres": 6,
-    "batiments_indexes": 14569
+    "batiments_indexes": 14569,
+    "ecoles_maternelles": 6,
+    "ecoles_elementaires": 7,
+    "petite_enfance": 8,
+    "seniors": 3
   },
   "h_bati": {
     "max": 33.0,

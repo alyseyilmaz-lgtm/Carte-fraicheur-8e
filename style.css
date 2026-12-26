@@ -176,6 +176,33 @@ input[type="range"] {
 .tag.shade { background: #d6e4ff; color: #234a8a; }
 .tag.cool { background: #cdeedd; color: #11663b; }
 
+/* Facility markers */
+.fac-marker { background: none; border: none; }
+.fac-pin {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  font-size: 14px;
+  background: #fff;
+  border: 2px solid var(--c, #888);
+  border-radius: 50% 50% 50% 0;
+  transform: rotate(-45deg);
+  box-shadow: 0 2px 5px rgba(0, 0, 0, .35);
+}
+.fac-pin > i { transform: rotate(45deg); font-style: normal; line-height: 1; }
+
+/* little colour dot in the layer list */
+.chk .dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--c, #888);
+  display: inline-block;
+  flex: 0 0 auto;
+}
+
 /* Responsive */
 @media (max-width: 720px) {
   #app { flex-direction: column; }
