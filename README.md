@@ -2,7 +2,7 @@
 
 Prototype de **Single Page Application** cartographiant la **chaleur ressentie**
 dans le 8ᵉ arrondissement de Paris, en fonction de l'heure de la journée et d'un
-scénario météo (Normal / Canicule).
+scénario météo (Été normal / Canicule / Extrême).
 
 Application 100 % statique : **HTML5 + CSS3 + JavaScript ES6**, cartographie via
 **Leaflet.js** (CDN) et fond de carte épuré **Esri World Light Gray Canvas**
@@ -90,10 +90,10 @@ T_ressentie = T_base
 
 | Composante | Règle |
 |---|---|
-| **T_base** | Normal **28 °C**, Canicule **38 °C** (réf. station Montsouris) |
+| **T_base** | Été normal **25 °C** (moyenne des maximales estivales), Canicule **35 °C**, Extrême **42 °C** (record Montsouris du 25/07/2019 : 42,6 °C) |
 | **Ombre / soleil** | Modèle **continu et orienté** (rue-canyon, sans bascule brutale). On combine : (1) l'**ombre portée** par le bâti voisin = `hauteur ÷ tan(élévation)` ; (2) un **facteur d'orientation** = part de cette ombre qui tombe *en travers* de la rue, selon l'angle entre l'axe de la rue et l'**azimut du soleil** (soleil perpendiculaire → ombre maximale ; soleil dans l'axe → la lumière s'engouffre, ombrage résiduel) ; (3) la **part de soleil** 0→100 % = 1 − (ombre_en_travers ÷ **largeur réelle de la rue**) ; (4) une **puissance du rayonnement** ∝ sin(élévation). `modificateur = +2 °C + 10 × part_soleil × puissance`, soit **+2 °C** à l'ombre et jusqu'à **+12 °C** sur une rue ouverte en plein midi. Conséquence réaliste : à midi (soleil au Sud) les rues **Nord-Sud** chauffent plus que les rues **Est-Ouest**, une **avenue large** reste au soleil là où une **ruelle étroite** s'ombrage vite, et les rues ensoleillées changent au fil des heures. |
 | **Bitume** | **+2,5 °C** constant sur toutes les rues (asphalte). |
-| **Humidité (humidex)** | Surcharge de ressenti liée à l'humidité, calculée par l'**humidex** à partir de la température de l'air et de l'humidité relative du scénario (Normal ~50 % HR, Canicule ~35 % HR). Bornée à **+6 °C**. Calculée sur l'air (pas sur la chaleur radiative) pour ne pas compter deux fois le rayonnement. C'est pourquoi même un jour « normal » ne descend pas au bleu : 28 °C à 50 % d'humidité se *ressent* déjà autour de 33 °C. |
+| **Humidité (humidex)** | Surcharge de ressenti liée à l'humidité, calculée par l'**humidex** à partir de la température de l'air et de l'humidité relative du scénario (Été ~55 % HR, Canicule ~40 % HR, Extrême ~30 % HR). Bornée à **+6 °C**. Calculée sur l'air (pas sur la chaleur radiative) pour ne pas compter deux fois le rayonnement. C'est pourquoi un après-midi d'été ne descend pas au bleu : 25 °C à 55 % d'humidité se *ressent* déjà autour de 29 °C. |
 | **Fraîcheur** | somme de deux effets, plafonnée à **−5,5 °C** : (a) **parc / point d'eau** proche, jusqu'à **−4,5 °C** dégradé selon la distance (−4,5 °C au contact, 0 au-delà de 30 m) ; (b) **arbres de rue** : −0,45 °C par arbre présent dans un rayon de 20 m, jusqu'à 5 arbres (ombrage + évapotranspiration). |
 
 ### Largeur réelle des rues
@@ -137,7 +137,7 @@ chaud)**. Un clic sur une rue détaille le calcul.
 ## 🎛️ Interface
 
 - **Slider Heure** : 08 h → 20 h (pas de 1 h).
-- **Scénario météo** : Normal / Canicule.
+- **Scénario météo** : Été normal (25 °C) / Canicule (35 °C) / Extrême (42 °C).
 - **Position du soleil** simulée (élévation, azimut).
 - **Calques — environnement** : rues (chaleur), espaces verts, îlots de
   fraîcheur, arbres remarquables.

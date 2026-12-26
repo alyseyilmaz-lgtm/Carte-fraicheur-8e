@@ -17,10 +17,13 @@
 
 /* ----------------------------- Paramètres ------------------------------- */
 // rh = humidité relative représentative du scénario (%). Le ressenti (humidex)
-// dépend de la température de l'air ET de l'humidité.
+// dépend de la température de l'air ET de l'humidité. Références station
+// Montsouris : été normal ≈ moyenne des maximales estivales (25 °C) ;
+// canicule marquée (35 °C) ; extrême = record du 25/07/2019 (42,6 °C).
 const SCENARIOS = {
-  normal:   { label: "Normal",   tBase: 28, rh: 50 },
-  canicule: { label: "Canicule", tBase: 38, rh: 35 },
+  ete:      { label: "Été normal", tBase: 25, rh: 55 },
+  canicule: { label: "Canicule",   tBase: 35, rh: 40 },
+  extreme:  { label: "Extrême",    tBase: 42, rh: 30 },
 };
 
 const ALGO = {
@@ -48,8 +51,11 @@ const VULN_WEIGHT = {
   elementaire: 0.6,
 };
 
-// Échelle de couleurs : du frais (bleu/vert) au très chaud (rouge/violet)
-const TEMP_MIN = 26, TEMP_MAX = 53;
+// Échelle de couleurs : du frais (bleu/vert) au très chaud (rouge/violet).
+// Plage élargie (28→60 °C) pour couvrir les 3 scénarios — d'un après-midi d'été
+// ombragé (~29 °C) à une rue en plein soleil lors du record (~62 °C) — tout en
+// gardant des couleurs discriminantes dans chaque scénario.
+const TEMP_MIN = 28, TEMP_MAX = 60;
 const COLOR_STOPS = [
   [0.00, [ 43, 131, 186]], // bleu
   [0.20, [ 90, 196, 196]], // cyan
@@ -63,7 +69,7 @@ const COLOR_STOPS = [
 /* ----------------------------- État global ------------------------------ */
 const state = {
   hour: 14,
-  scenario: "normal",
+  scenario: "ete",
   mode: "heat",       // "heat" = chaleur ressentie | "shade" = ombre/soleil
   troncons: null,
   layers: {},
@@ -208,7 +214,7 @@ function shadeColorFor(sunFraction) {
 }
 
 // Repères numériques affichés sous la barre de couleur.
-const LEGEND_TICKS = [26, 30, 34, 38, 42, 46, 50, 53];
+const LEGEND_TICKS = [30, 36, 42, 48, 54, 60];
 
 function buildLegend() {
   const label = document.getElementById("legendLabel");
@@ -527,11 +533,11 @@ function nearestStreetProps(lat, lng) {
   return best ? best.props : null;
 }
 
-// Normalise une température ressentie en indice 0..1 (30 °C -> 0, 56 °C -> 1).
-// Plage large pour que, même en canicule (rues très chaudes), le score reste
-// discriminant selon l'emplacement et ne sature pas tout en haut.
+// Normalise une température ressentie en indice 0..1, calée sur l'échelle de
+// couleurs (TEMP_MIN..TEMP_MAX). Plage large -> le score reste discriminant
+// selon l'emplacement même en canicule, sans saturer tout en haut.
 function heatNorm(temp) {
-  return Math.max(0, Math.min(1, (temp - 30) / 26));
+  return Math.max(0, Math.min(1, (temp - TEMP_MIN) / (TEMP_MAX - TEMP_MIN)));
 }
 
 /**

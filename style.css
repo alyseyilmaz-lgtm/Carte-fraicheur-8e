@@ -84,6 +84,16 @@ input[type="range"] {
 
 /* Scenario */
 .scenario { display: flex; gap: 10px; }
+.scenario-3 { gap: 6px; }
+.scenario-3 .radio {
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 4px;
+  padding: 8px 4px;
+  font-size: .8rem;
+}
+.scenario-3 .radio small { font-size: .66rem; }
 .radio {
   flex: 1;
   display: flex;
