@@ -45,6 +45,20 @@
       </section>
 
       <section class="control">
+        <label>Affichage des rues</label>
+        <div class="scenario">
+          <label class="radio">
+            <input type="radio" name="mode" value="heat" checked />
+            <span>Chaleur<br /><small>température ressentie</small></span>
+          </label>
+          <label class="radio">
+            <input type="radio" name="mode" value="shade" />
+            <span>Ombre<br /><small>soleil / ombre par rue</small></span>
+          </label>
+        </div>
+      </section>
+
+      <section class="control">
         <label>Position du soleil <small>(simulée)</small></label>
         <div class="sun-info">
           <div><span class="k">Élévation</span><span id="sunElev">—</span></div>
@@ -53,10 +67,10 @@
       </section>
 
       <section class="control">
-        <label>Légende — chaleur ressentie (°C)</label>
+        <label id="legendLabel">Légende — chaleur ressentie (°C)</label>
         <div id="legendBar"></div>
         <div id="legendTicks" class="legend-ticks"></div>
-        <div class="legend-cats">
+        <div id="legendCats" class="legend-cats">
           <span>Frais</span><span>Confortable</span><span>Chaud</span>
           <span>Très chaud</span><span>Extrême</span>
         </div>
@@ -80,6 +94,12 @@
         <label class="chk"><input type="checkbox" id="layElementaire" checked /> <span class="dot" style="--c:#e9924f"></span> 🏫 Écoles élémentaires</label>
         <label class="chk"><input type="checkbox" id="layPetiteEnfance" checked /> <span class="dot" style="--c:#c86fb0"></span> 👶 Crèches / haltes-garderies</label>
         <label class="chk"><input type="checkbox" id="laySenior" checked /> <span class="dot" style="--c:#6a5acd"></span> 👵 Personnes âgées / seniors</label>
+      </section>
+
+      <section class="control">
+        <label>Priorités canicule <small>(chaleur × public sensible)</small></label>
+        <ol id="vulnList" class="vuln-list"></ol>
+        <p class="vuln-note">Score = chaleur ressentie au site × vulnérabilité du public. Recalculé selon l'heure et le scénario.</p>
       </section>
 
       <section class="control stats">

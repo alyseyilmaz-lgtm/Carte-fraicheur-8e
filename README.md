@@ -82,17 +82,43 @@ Pour chaque tronçon de rue :
 
 ```
 T_ressentie = T_base
-            + Modificateur_Ombre(heure, h_bati)
+            + Modificateur_Ombre(heure, h_bati, largeur)
             + Modificateur_Bitume
+            + Surcharge_Humidite(humidex)
             - Modificateur_Fraicheur
 ```
 
 | Composante | Règle |
 |---|---|
 | **T_base** | Normal **28 °C**, Canicule **38 °C** (réf. station Montsouris) |
-| **Ombre / soleil** | Modèle **continu et orienté** (rue-canyon, sans bascule brutale). On combine : (1) l'**ombre portée** par le bâti voisin = `hauteur ÷ tan(élévation)` ; (2) un **facteur d'orientation** = part de cette ombre qui tombe *en travers* de la rue, selon l'angle entre l'axe de la rue et l'**azimut du soleil** (soleil perpendiculaire → ombre maximale ; soleil dans l'axe → la lumière s'engouffre, ombrage résiduel) ; (3) la **part de soleil** 0→100 % = 1 − (ombre_en_travers ÷ largeur de rue) ; (4) une **puissance du rayonnement** ∝ sin(élévation). `modificateur = +2 °C + 10 × part_soleil × puissance`, soit **+2 °C** à l'ombre et jusqu'à **+12 °C** sur une rue ouverte en plein midi. Conséquence réaliste : à midi (soleil au Sud) les rues **Nord-Sud** chauffent plus (~+2,5 °C de médiane) que les rues **Est-Ouest**, et les rues ensoleillées changent au fil des heures selon la course du soleil. |
+| **Ombre / soleil** | Modèle **continu et orienté** (rue-canyon, sans bascule brutale). On combine : (1) l'**ombre portée** par le bâti voisin = `hauteur ÷ tan(élévation)` ; (2) un **facteur d'orientation** = part de cette ombre qui tombe *en travers* de la rue, selon l'angle entre l'axe de la rue et l'**azimut du soleil** (soleil perpendiculaire → ombre maximale ; soleil dans l'axe → la lumière s'engouffre, ombrage résiduel) ; (3) la **part de soleil** 0→100 % = 1 − (ombre_en_travers ÷ **largeur réelle de la rue**) ; (4) une **puissance du rayonnement** ∝ sin(élévation). `modificateur = +2 °C + 10 × part_soleil × puissance`, soit **+2 °C** à l'ombre et jusqu'à **+12 °C** sur une rue ouverte en plein midi. Conséquence réaliste : à midi (soleil au Sud) les rues **Nord-Sud** chauffent plus que les rues **Est-Ouest**, une **avenue large** reste au soleil là où une **ruelle étroite** s'ombrage vite, et les rues ensoleillées changent au fil des heures. |
 | **Bitume** | **+2,5 °C** constant sur toutes les rues (asphalte). |
+| **Humidité (humidex)** | Surcharge de ressenti liée à l'humidité, calculée par l'**humidex** à partir de la température de l'air et de l'humidité relative du scénario (Normal ~50 % HR, Canicule ~35 % HR). Bornée à **+6 °C**. Calculée sur l'air (pas sur la chaleur radiative) pour ne pas compter deux fois le rayonnement. C'est pourquoi même un jour « normal » ne descend pas au bleu : 28 °C à 50 % d'humidité se *ressent* déjà autour de 33 °C. |
 | **Fraîcheur** | somme de deux effets, plafonnée à **−5,5 °C** : (a) **parc / point d'eau** proche, jusqu'à **−4,5 °C** dégradé selon la distance (−4,5 °C au contact, 0 au-delà de 30 m) ; (b) **arbres de rue** : −0,45 °C par arbre présent dans un rayon de 20 m, jusqu'à 5 arbres (ombrage + évapotranspiration). |
+
+### Largeur réelle des rues
+
+La largeur de chaque rue est estimée **géométriquement** à partir des empreintes
+des bâtiments : le long de l'axe de la voie, on mesure de chaque côté la distance
+à la façade la plus proche ; `largeur = distance_gauche + distance_droite`
+(médiane, bornée 6–60 m). Médiane observée ≈ 26 m, des ruelles (~8 m) aux grandes
+avenues (Champs-Élysées, clampé à 60 m). Cette largeur conditionne l'ombrage.
+
+### Mode « Ombre » (soleil / ombre par rue)
+
+Un bouton **Chaleur / Ombre** bascule la coloration des rues : en mode *Ombre*,
+chaque rue est teintée de l'**ardoise** (à l'ombre) au **jaune** (plein soleil)
+selon sa part de soleil effective. En déplaçant le curseur d'heure, on voit
+l'ombre **progresser rue par rue** au fil de la course du soleil.
+
+### Score de vulnérabilité à la chaleur
+
+Pour chaque établissement accueillant un public sensible (écoles, crèches,
+seniors), on prend la **chaleur ressentie de la rue la plus proche** (heure +
+scénario courants) et on la pondère par la **vulnérabilité du public**
+(seniors 1,0 ; petite enfance 0,9 ; maternelle 0,75 ; élémentaire 0,6) →
+**score 0–100**. Les marqueurs les plus exposés reçoivent un **anneau rouge /
+orange** et un classement **« Priorités canicule »** s'affiche dans le panneau.
 
 > **Pourquoi un modèle continu ?** La version initiale classait chaque rue en
 > « ensoleillée » (+12 °C) ou « ombragée » (+2 °C) de façon binaire : quand le
