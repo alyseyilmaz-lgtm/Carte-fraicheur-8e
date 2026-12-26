@@ -23,7 +23,7 @@
         <p class="subtitle">Chaleur ressentie — Paris 8<sup>e</sup> arrondissement</p>
       </header>
 
-      <section class="control">
+      <section class="control" id="hourControl">
         <label for="hour">Heure de la journée</label>
         <div class="hour-display"><span id="hourValue">14</span>:00</div>
         <input type="range" id="hour" min="8" max="20" step="1" value="14" />
@@ -83,6 +83,7 @@
       <section class="control">
         <label>Calques — environnement</label>
         <label class="chk"><input type="checkbox" id="layLabels" checked /> 🔤 Noms de rues <small>(plus en zoomant)</small></label>
+        <label class="chk"><input type="checkbox" id="layShadow" /> 🏙️ Ombres portées des bâtiments <small>(selon l'heure)</small></label>
         <label class="chk"><input type="checkbox" id="layHeat" checked /> Rues (chaleur)</label>
         <label class="chk"><input type="checkbox" id="layGreen" checked /> Espaces verts <small>(8e + limitrophes)</small></label>
         <label class="chk"><input type="checkbox" id="layIlot" checked /> Îlots de fraîcheur</label>

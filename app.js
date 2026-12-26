@@ -261,6 +261,12 @@ L.tileLayer(
   },
 ).addTo(map);
 
+// Ombres portées des bâtiments : pane AU-DESSUS du fond mais SOUS les rues
+// colorées (on voit donc les rues par-dessus les zones d'ombre).
+map.createPane("shadows");
+map.getPane("shadows").style.zIndex = 350;
+map.getPane("shadows").style.pointerEvents = "none";
+
 // Noms de rues / lieux : calque d'étiquettes au-dessus des rues colorées mais
 // sous les marqueurs. Esri affiche de plus en plus de noms à mesure qu'on zoome.
 map.createPane("labels");
@@ -379,6 +385,129 @@ function poiLayer(fc, opt) {
   });
 }
 
+/* ---------------------- Ombres portées (niveau 2) ---------------------- */
+// Enveloppe convexe (monotone chain) d'une liste de [lon, lat].
+function convexHullLL(points) {
+  const pts = points.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (pts.length < 3) return pts;
+  const cross = (o, a, b) =>
+    (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower = [];
+  for (const p of pts) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop();
+    lower.push(p);
+  }
+  const upper = [];
+  for (let i = pts.length - 1; i >= 0; i--) {
+    const p = pts[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop();
+    upper.push(p);
+  }
+  lower.pop(); upper.pop();
+  return lower.concat(upper);
+}
+
+// Calque canvas des ombres portées : pour chaque emprise de bâtiment, l'ombre
+// au sol = enveloppe convexe de l'emprise ∪ emprise décalée dans la direction
+// opposée au soleil, d'une longueur `hauteur / tan(élévation)`. Toutes les
+// ombres sont peintes en UN seul tracé -> alpha uniforme (pas de surcouche).
+const EARTH_CIRC = 40075016.686;
+const ShadowLayer = L.Layer.extend({
+  initialize(buildings) {
+    this._b = buildings;      // [{ hull:[[lon,lat]...], h }]
+    this._basePx = null;      // emprises projetées en pixels (recalées au zoom)
+    this._shadows = [];       // polygones d'ombre en points « layer » (pixels)
+    this._hour = 14;
+  },
+  onAdd(map) {
+    this._map = map;
+    const c = this._canvas = L.DomUtil.create("canvas", "shadow-canvas", map.getPane("shadows"));
+    c.style.position = "absolute";
+    this._ctx = c.getContext("2d");
+    map.on("moveend", this._redraw, this);
+    map.on("zoomend viewreset resize", this._rebuild, this);
+    map.on("movestart zoomstart", this._hide, this);
+    this._rebuild();
+    return this;
+  },
+  onRemove(map) {
+    map.off("moveend", this._redraw, this);
+    map.off("zoomend viewreset resize", this._rebuild, this);
+    map.off("movestart zoomstart", this._hide, this);
+    if (this._raf) { cancelAnimationFrame(this._raf); this._raf = null; }
+    L.DomUtil.remove(this._canvas);
+  },
+  setHour(h) {
+    this._hour = h;
+    if (!this._map || !this._map.hasLayer(this)) return;
+    // Coalescence via rAF : un glissement rapide du curseur ne recalcule qu'une
+    // fois par frame (au lieu d'empiler un calcul lourd par pas d'heure).
+    this._pending = true;
+    if (this._raf) return;
+    this._raf = requestAnimationFrame(() => {
+      this._raf = null;
+      if (this._pending) { this._pending = false; this._recompute(); this._redraw(); }
+    });
+  },
+  _hide() {
+    if (this._ctx) this._ctx.clearRect(0, 0, this._canvas.width, this._canvas.height);
+  },
+  // Projette les emprises en pixels « layer » une fois par niveau de zoom
+  // (seule étape trigonométrique coûteuse), puis recompose les ombres.
+  _rebuild() {
+    const map = this._map;
+    this._basePx = this._b.map((b) => {
+      const pts = b.hull.map((v) => {
+        const p = map.latLngToLayerPoint([v[1], v[0]]);
+        return [p.x, p.y];
+      });
+      return { pts, h: b.h };
+    });
+    const lat = map.getCenter().lat;
+    const mPerPx = EARTH_CIRC * Math.cos(lat * DEG) / (256 * Math.pow(2, map.getZoom()));
+    this._scale = 1 / mPerPx;   // pixels par mètre
+    this._recompute();
+    this._redraw();
+  },
+  // Par heure : simple arithmétique (décalage + enveloppe), aucune projection.
+  _recompute() {
+    this._shadows = [];
+    const E = sunElevation(this._hour);
+    const strength = sunStrength(this._hour);
+    this._strength = strength;
+    if (E <= 2 || strength <= 0.02 || !this._basePx) return;  // soleil trop bas
+    const tanE = Math.tan(E * DEG);
+    const A = sunAzimuth(this._hour) * DEG;
+    const dirE = -Math.sin(A), dirN = -Math.cos(A);           // direction de l'ombre
+    const sc = this._scale;
+    for (const b of this._basePx) {
+      const L = Math.min(b.h / tanE, 140);                    // longueur bornée
+      const ox = L * dirE * sc, oy = -L * dirN * sc;          // décalage pixels (N = -y)
+      const pts = [];
+      for (const p of b.pts) { pts.push(p); pts.push([p[0] + ox, p[1] + oy]); }
+      const hull = convexHullLL(pts);
+      if (hull.length >= 3) this._shadows.push(hull);
+    }
+  },
+  _redraw() {
+    if (!this._map) return;
+    const map = this._map, size = map.getSize(), c = this._canvas, ctx = this._ctx;
+    const o = map.containerPointToLayerPoint([0, 0]);
+    L.DomUtil.setPosition(c, o);
+    c.width = size.x; c.height = size.y;
+    ctx.clearRect(0, 0, size.x, size.y);
+    if (!this._shadows.length) return;
+    ctx.beginPath();
+    for (const poly of this._shadows) {
+      ctx.moveTo(poly[0][0] - o.x, poly[0][1] - o.y);
+      for (let i = 1; i < poly.length; i++) ctx.lineTo(poly[i][0] - o.x, poly[i][1] - o.y);
+      ctx.closePath();
+    }
+    ctx.fillStyle = `rgba(22, 40, 58, ${0.20 + 0.18 * (this._strength || 0)})`;
+    ctx.fill();
+  },
+});
+
 /* ----------------------------- Chargement ------------------------------- */
 async function loadGeoJSON(path) {
   const r = await fetch(path);
@@ -390,7 +519,7 @@ async function init() {
   buildLegend();
   try {
     const [bound, troncons, verts, ilots, arbres, canopee, fontaines, refuges,
-           maternelles, elementaires, petiteEnfance, seniors, meta] =
+           maternelles, elementaires, petiteEnfance, seniors, bati, meta] =
       await Promise.all([
         loadGeoJSON("data/arrondissement_8e.geojson"),
         loadGeoJSON("data/troncon_8e.geojson"),
@@ -404,6 +533,7 @@ async function init() {
         loadGeoJSON("data/ecoles_elementaires_8e.geojson"),
         loadGeoJSON("data/petite_enfance_8e.geojson"),
         loadGeoJSON("data/seniors_8e.geojson"),
+        loadGeoJSON("data/bati_8e.geojson"),
         loadGeoJSON("data/meta.json"),
       ]);
 
@@ -459,6 +589,15 @@ async function init() {
         `<div class="popup-title">🌿 ${f.properties.espece || "Arbre"}</div>
          ${f.properties.hauteur ? `<div>Hauteur : ${f.properties.hauteur} m</div>` : ""}`),
     });
+
+    // Ombres portées des bâtiments (niveau 2) — masqué par défaut (coûteux).
+    const buildings = bati.features.map((f) => {
+      const ring = f.geometry.coordinates[0];
+      const hull = ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] &&
+                   ring[0][1] === ring[ring.length - 1][1] ? ring.slice(0, -1) : ring;
+      return { hull, h: f.properties.h };
+    });
+    state.layers.shadow = new ShadowLayer(buildings);
 
     // Rues colorées par chaleur ressentie (au-dessus des zones)
     state.layers.heat = L.geoJSON(troncons, {
@@ -578,6 +717,7 @@ function refreshHeat() {
   if (state.layers.heat) {
     state.layers.heat.setStyle(streetStyle);
   }
+  if (state.layers.shadow) state.layers.shadow.setHour(state.hour);
   updateSunInfo();
   computeVulnerability();
 }
@@ -617,7 +757,7 @@ document.querySelectorAll('input[name="mode"]').forEach((r) =>
   }));
 
 const toggles = {
-  layLabels: "labels",
+  layLabels: "labels", layShadow: "shadow",
   layHeat: "heat", layGreen: "green", layIlot: "ilot", layTree: "tree",
   layCanopee: "canopee", layFontaine: "fontaine", layRefuge: "refuge",
   layMaternelle: "maternelle", layElementaire: "elementaire",

@@ -111,6 +111,26 @@ chaque rue est teintée de l'**ardoise** (à l'ombre) au **jaune** (plein soleil
 selon sa part de soleil effective. En déplaçant le curseur d'heure, on voit
 l'ombre **progresser rue par rue** au fil de la course du soleil.
 
+### Ombres portées des bâtiments (niveau 2)
+
+Un calque optionnel **« Ombres portées des bâtiments »** projette au sol la
+**vraie ombre géométrique** de chaque immeuble du 8e. Pour une emprise de
+hauteur `h`, à un azimut solaire `A` et une élévation `E`, l'ombre est
+l'**enveloppe convexe** de l'emprise et de sa copie décalée dans la direction
+opposée au soleil, d'une longueur `h ÷ tan(E)`. En déplaçant l'heure, on voit
+les zones d'ombre **balayer le quartier** comme un cadran solaire : longues le
+matin et le soir (soleil rasant), courtes et serrées à midi.
+
+- Les emprises des ~5 000 immeubles (≥ 3 niveaux) sont **pré-filtrées et
+  simplifiées** (enveloppe convexe) par `filter_data.py` → `bati_8e.geojson`.
+- Le rendu se fait sur un **canvas dédié**, sous les rues colorées, en un seul
+  tracé (alpha uniforme, pas de surcouche). Projection mise en cache par niveau
+  de zoom + lissage `requestAnimationFrame` pour rester fluide malgré le nombre.
+- **Approximations assumées** : sol plat, pas d'occlusion mutuelle fine, hauteurs
+  estimées (nb de niveaux × 3 m), ombres bornées à 140 m, trajectoire solaire
+  simulée (été). C'est une **visualisation**, pas un calcul d'ensoleillement
+  certifié. Calque **désactivé par défaut** (coûteux).
+
 ### Score de vulnérabilité à la chaleur
 
 Pour chaque établissement accueillant un public sensible (écoles, crèches,

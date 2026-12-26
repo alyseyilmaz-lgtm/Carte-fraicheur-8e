@@ -222,6 +222,38 @@ def line_bearing(pts):
     return bearing % 180.0
 
 
+def convex_hull(points):
+    """Enveloppe convexe (monotone chain) d'une liste de (lon, lat).
+    Retourne les sommets en sens anti-horaire, sans dupliquer le dernier."""
+    pts = sorted(set(points))
+    if len(pts) <= 2:
+        return pts
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    lower = []
+    for p in pts:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
+            lower.pop()
+        lower.append(p)
+    upper = []
+    for p in reversed(pts):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
+            upper.pop()
+        upper.append(p)
+    return lower[:-1] + upper[:-1]
+
+
+def ring_area_m2(ring):
+    """Aire (m²) d'un anneau (lon, lat) via Gauss, projection locale."""
+    s = 0.0
+    n = len(ring)
+    for i in range(n):
+        x1, y1 = to_m(ring[i][0], ring[i][1])
+        x2, y2 = to_m(ring[(i + 1) % n][0], ring[(i + 1) % n][1])
+        s += x1 * y2 - x2 * y1
+    return abs(s) / 2.0
+
+
 def dist_point_seg_m(px, py, ax, ay, bx, by):
     """Distance (m) d'un point P au segment AB, le tout en coordonnées projetées (m)."""
     dx, dy = bx - ax, by - ay
@@ -387,6 +419,9 @@ def main():
     bati = fetch_json(URL_BATI)
     grid = Grid(60.0)       # hauteurs (par centroïde) pour h_bati
     bedges = Grid(45.0)     # segments de façade (pour la largeur des rues)
+    shadow_feats = []       # empreintes convexes + hauteur (ombres portées)
+    SHADOW_MIN_AREA = 70.0  # m² : on ignore les petites emprises (cours, annexes)
+    SHADOW_MIN_H = 9.0      # m : >= 3 niveaux (seuls comptent vraiment pour l'ombre)
     nb = nseg = 0
     for f in bati["features"]:
         g = f.get("geometry")
@@ -405,8 +440,21 @@ def main():
                 bx, by = to_m(ring[i + 1][0], ring[i + 1][1])
                 bedges.add((ax + bx) / 2.0, (ay + by) / 2.0, (ax, ay, bx, by, h))
                 nseg += 1
+        # Empreinte convexe simplifiée pour les ombres portées (niveau 2).
+        if h >= SHADOW_MIN_H:
+            allpts = [(round(lon, 6), round(lat, 6))
+                      for ring in iter_rings(g) for lon, lat in ring]
+            hull = convex_hull(allpts)
+            if len(hull) >= 3 and ring_area_m2(hull) >= SHADOW_MIN_AREA:
+                shadow_feats.append({
+                    "type": "Feature",
+                    "geometry": {"type": "Polygon", "coordinates": [hull + [hull[0]]]},
+                    "properties": {"h": round(h)},
+                })
     print(f"  {nb} bâtiments indexés ({nseg} segments de façade) "
           f"(hauteur ~ nb_niveaux x {FLOOR_HEIGHT_M} m)")
+    n_shadow = write_fc("bati_8e.geojson", shadow_feats)
+    print(f"  {n_shadow} emprises retenues pour les ombres portées")
 
     # Largeur façade-à-façade d'une rue : on échantillonne des points le long de
     # l'axe, et de chaque côté (gauche/droite) on cherche la façade la plus proche
