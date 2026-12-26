@@ -23,12 +23,14 @@ const SCENARIOS = {
 
 const ALGO = {
   bitume: 2.5,        // malus asphalte (°C), constant sur les rues
-  fraicheur: 4.5,     // bonus évapotranspiration (°C) si proche d'un espace frais
-  shadeMin: 2,        // modificateur d'ombre minimal (rue ombragée)
-  shadeMax: 12,       // modificateur d'ombre maximal (plein soleil, midi)
-  streetWidthM: 12,   // largeur indicative de rue pour le test d'ombre portée
+  fraicheurMax: 4.5,  // bonus évapotranspiration maxi (°C) au contact d'un espace frais
+  coolDistM: 30,      // portée du bonus de fraîcheur (m)
+  shadeMin: 2,        // modificateur d'ombre minimal (rue à l'ombre)
+  shadeSpan: 10,      // amplitude ombre -> plein soleil (shadeMin+shadeSpan = +12 midi)
+  streetWidthM: 16,   // largeur indicative de rue pour la part d'ombre portée
   sunPeakHour: 14,    // midi solaire approx. (été, heure légale)
   sunMaxElevDeg: 62,  // élévation solaire maxi (été à Paris)
+  dayWidth: 6.8,      // demi-amplitude de la course solaire (lissage jour)
 };
 
 // Échelle de couleurs : du frais (bleu/vert) au très chaud (rouge/violet)
@@ -52,36 +54,51 @@ const state = {
 };
 
 /* =============================== Modèle solaire ========================== */
+const DEG = Math.PI / 180;
 // Élévation du soleil (degrés), parabole centrée sur le midi solaire.
 function sunElevation(hour) {
-  const t = (hour - ALGO.sunPeakHour) / 6.5;
-  return Math.max(2, ALGO.sunMaxElevDeg * (1 - t * t));
+  const t = (hour - ALGO.sunPeakHour) / ALGO.dayWidth;
+  return Math.max(1.5, ALGO.sunMaxElevDeg * (1 - t * t));
 }
 // Azimut indicatif : Est le matin -> Sud à midi -> Ouest le soir.
 function sunAzimuth(hour) {
   return 95 + (hour - 8) * (265 - 95) / 12;
 }
+// Puissance du rayonnement direct (0..1), proportionnelle à sin(élévation),
+// normalisée à 1 au midi solaire. Faible le matin/soir même en plein soleil.
+function sunStrength(hour) {
+  const s = Math.sin(sunElevation(hour) * DEG) / Math.sin(ALGO.sunMaxElevDeg * DEG);
+  return Math.max(0, Math.min(1, s));
+}
 
 /* =============================== Algorithme ============================== */
 /**
- * Modificateur d'ombre.
- * On compare la longueur de l'ombre portée par le bâti voisin à la largeur de
- * la rue. Ombre longue (matin/soir, ou bâti haut sur rue étroite) => rue
- * ombragée (+2 °C). Ombre courte (soleil haut + bâti bas) => rue ensoleillée,
- * modificateur croissant avec l'élévation jusqu'à +12 °C en plein midi.
+ * Modificateur d'ombre — modèle CONTINU (pas de bascule brutale).
+ *
+ * 1. Part de soleil `exposure` ∈ [0,1] : on compare la longueur de l'ombre
+ *    portée par le bâti voisin (h / tan(élévation)) à la largeur de rue.
+ *    Ombre >= largeur -> rue entièrement à l'ombre (0) ; pas d'ombre -> 1.
+ * 2. Puissance du soleil `strength` ∈ [0,1] : dépend de la hauteur du soleil.
+ *
+ * modificateur = shadeMin + shadeSpan · exposure · strength
+ *   -> rue à l'ombre : +2 °C ; rue ouverte en plein midi : +12 °C.
+ * Les deux facteurs variant continûment avec l'heure, il n'y a plus de saut
+ * d'une heure à l'autre.
  */
 function shadeModifier(hour, hBati) {
   const elevDeg = sunElevation(hour);
-  const elevRad = elevDeg * Math.PI / 180;
-  const shadowLen = hBati > 0 ? hBati / Math.tan(elevRad) : 0;
-  const shaded = hBati > 0 && shadowLen >= ALGO.streetWidthM;
+  const shadowLen = hBati > 0 ? hBati / Math.tan(elevDeg * DEG) : 0;
+  const exposure = Math.max(0, Math.min(1, 1 - shadowLen / ALGO.streetWidthM));
+  const strength = sunStrength(hour);
+  const value = ALGO.shadeMin + ALGO.shadeSpan * exposure * strength;
+  return { value, exposure, elevDeg, sunlit: exposure * strength > 0.45 };
+}
 
-  if (shaded) return { value: ALGO.shadeMin, sunlit: false, elevDeg };
-
-  // Ensoleillée : interpolation shadeMin -> shadeMax selon l'élévation solaire.
-  const f = Math.max(0, Math.min(1, elevDeg / ALGO.sunMaxElevDeg));
-  const value = ALGO.shadeMin + (ALGO.shadeMax - ALGO.shadeMin) * f;
-  return { value, sunlit: true, elevDeg };
+/** Bonus de fraîcheur, dégradé selon la distance à l'espace frais le + proche. */
+function fraicheurBonus(props) {
+  if (!props.cool || props.cool_dist == null) return 0;
+  const f = 1 - props.cool_dist / ALGO.coolDistM;
+  return ALGO.fraicheurMax * Math.max(0, Math.min(1, f));
 }
 
 /** Température ressentie d'un tronçon + détail des composantes. */
@@ -89,7 +106,7 @@ function feltTemperature(props, hour, scenario) {
   const tBase = SCENARIOS[scenario].tBase;
   const shade = shadeModifier(hour, props.h_bati || 0);
   const bitume = ALGO.bitume;
-  const fraicheur = props.cool ? ALGO.fraicheur : 0;
+  const fraicheur = fraicheurBonus(props);
   const temp = tBase + shade.value + bitume - fraicheur;
   return { temp, tBase, shade, bitume, fraicheur };
 }
@@ -115,13 +132,22 @@ function colorForTemp(temp) {
   return `rgb(${last[0]},${last[1]},${last[2]})`;
 }
 
+// Repères numériques affichés sous la barre de couleur.
+const LEGEND_TICKS = [26, 30, 34, 38, 42, 46, 50, 53];
+
 function buildLegendGradient() {
   const stops = COLOR_STOPS.map(([p, c]) =>
     `rgb(${c[0]},${c[1]},${c[2]}) ${Math.round(p * 100)}%`).join(", ");
   document.getElementById("legendBar").style.background =
     `linear-gradient(90deg, ${stops})`;
-  document.getElementById("legMin").textContent = `${TEMP_MIN}°`;
-  document.getElementById("legMax").textContent = `${TEMP_MAX}°+`;
+
+  // Graduation chiffrée positionnée sur l'échelle de température.
+  const box = document.getElementById("legendTicks");
+  box.innerHTML = LEGEND_TICKS.map((t) => {
+    const pct = ((t - TEMP_MIN) / (TEMP_MAX - TEMP_MIN)) * 100;
+    const label = t === TEMP_MAX ? `${t}+` : `${t}`;
+    return `<span class="tick" style="left:${pct}%"><i></i>${label}</span>`;
+  }).join("");
 }
 
 /* =============================== Carte =================================== */
@@ -146,15 +172,18 @@ function streetStyle(feature) {
 function streetPopup(feature) {
   const p = feature.properties;
   const d = feltTemperature(p, state.hour, state.scenario);
+  const expoPct = Math.round(d.shade.exposure * 100);
   const tag = d.shade.sunlit
     ? '<span class="tag sun">Ensoleillée</span>'
-    : '<span class="tag shade">Ombragée</span>';
-  const cool = p.cool ? ' <span class="tag cool">Près d\'un espace frais</span>' : "";
+    : (d.shade.exposure < 0.25
+        ? '<span class="tag shade">Ombragée</span>'
+        : '<span class="tag part">Mi-ombre</span>');
+  const cool = d.fraicheur > 0 ? ' <span class="tag cool">Près d\'un espace frais</span>' : "";
   return `
     <div class="popup-title">Tronçon de rue ${tag}${cool}</div>
     <div class="popup-temp" style="color:${colorForTemp(d.temp)}">${d.temp.toFixed(1)} °C ressentis</div>
     <div class="popup-row"><span class="k">Base météo</span><span>${d.tBase} °C</span></div>
-    <div class="popup-row"><span class="k">Ombre / soleil</span><span>+${d.shade.value.toFixed(1)} °C</span></div>
+    <div class="popup-row"><span class="k">Ombre / soleil</span><span>+${d.shade.value.toFixed(1)} °C <small>(${expoPct}% au soleil)</small></span></div>
     <div class="popup-row"><span class="k">Bitume</span><span>+${d.bitume.toFixed(1)} °C</span></div>
     <div class="popup-row"><span class="k">Fraîcheur</span><span>${d.fraicheur ? "-" + d.fraicheur.toFixed(1) : "0.0"} °C</span></div>
     <hr style="border:none;border-top:1px solid #ddd;margin:6px 0" />

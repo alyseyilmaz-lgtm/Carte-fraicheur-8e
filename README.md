@@ -71,9 +71,16 @@ T_ressentie = T_base
 | Composante | Règle |
 |---|---|
 | **T_base** | Normal **28 °C**, Canicule **38 °C** (réf. station Montsouris) |
-| **Ombre / soleil** | Position du soleil simulée par l'heure (élévation + azimut). On compare la longueur de l'ombre portée par le bâti voisin à la largeur de rue : rue **ombragée → +2 °C** ; rue **ensoleillée → jusqu'à +12 °C** en plein midi (interpolé selon l'élévation solaire). |
+| **Ombre / soleil** | Modèle **continu** (sans bascule brutale d'une heure à l'autre). On combine : (1) une **part de soleil** 0→100 % = 1 − (ombre portée par le bâti voisin ÷ largeur de rue), l'ombre portée valant `hauteur ÷ tan(élévation)` ; (2) une **puissance du rayonnement** ∝ sin(élévation), nulle au ras de l'horizon, maximale au midi solaire. `modificateur = +2 °C + 10 × part_soleil × puissance`, soit **+2 °C** à l'ombre et jusqu'à **+12 °C** sur une rue ouverte en plein midi. |
 | **Bitume** | **+2,5 °C** constant sur toutes les rues (asphalte). |
-| **Fraîcheur** | **−4,5 °C** si la rue est à moins de 30 m d'un espace vert, d'un îlot de fraîcheur ou d'un arbre remarquable (évapotranspiration). |
+| **Fraîcheur** | jusqu'à **−4,5 °C**, **dégradé selon la distance** (−4,5 °C au contact, 0 au-delà de 30 m) d'un espace vert, d'un îlot de fraîcheur ou d'un arbre remarquable (évapotranspiration). |
+
+> **Pourquoi un modèle continu ?** La version initiale classait chaque rue en
+> « ensoleillée » (+12 °C) ou « ombragée » (+2 °C) de façon binaire : quand le
+> soleil baissait d'une heure à l'autre, des rues basculaient d'un coup d'une
+> catégorie à l'autre, provoquant des sauts de ~10 °C (visibles entre 14 h et
+> 15 h). Le modèle continu ci-dessus lisse ces transitions : l'écart maximal
+> d'une rue entre deux heures consécutives passe d'environ **9,8 °C à 2,9 °C**.
 
 Les relations spatiales statiques (`h_bati`, `cool`) sont précalculées par le
 script ; le navigateur n'effectue que l'arithmétique dépendante de l'heure et du

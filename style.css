@@ -125,12 +125,36 @@ input[type="range"] {
   border-radius: 7px;
   border: 1px solid var(--border);
 }
-.legend-labels {
+.legend-ticks {
+  position: relative;
+  height: 20px;
+  margin-top: 2px;
+}
+.legend-ticks .tick {
+  position: absolute;
+  transform: translateX(-50%);
+  font-size: .68rem;
+  color: var(--muted);
+  white-space: nowrap;
+  text-align: center;
+}
+.legend-ticks .tick i {
+  display: block;
+  width: 1px;
+  height: 4px;
+  background: var(--border);
+  margin: 0 auto 2px;
+}
+.legend-cats {
   display: flex;
   justify-content: space-between;
-  font-size: .75rem;
+  font-size: .64rem;
   color: var(--muted);
+  margin-top: 2px;
 }
+.legend-cats span { flex: 1; text-align: center; }
+.legend-cats span:first-child { text-align: left; }
+.legend-cats span:last-child { text-align: right; }
 
 /* Checkboxes */
 .chk {
@@ -174,6 +198,7 @@ input[type="range"] {
 .tag { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: .72rem; font-weight: 600; }
 .tag.sun { background: #ffe2b8; color: #8a5300; }
 .tag.shade { background: #d6e4ff; color: #234a8a; }
+.tag.part { background: #e7e0f3; color: #553a86; }
 .tag.cool { background: #cdeedd; color: #11663b; }
 
 /* Facility markers */
