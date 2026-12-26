@@ -381,15 +381,49 @@ function facilityLayer(fc, kind) {
     },
     onEachFeature: (f, l) => {
       const p = f.properties;
-      l.bindPopup(
-        `<div class="popup-title">${k.emoji} ${p.nom || k.label}</div>
-         <div style="color:${k.color};font-weight:600">${p.categorie || k.label}</div>
-         ${p.adresse ? `<div>${p.adresse}</div>` : ""}
-         ${p.url ? `<div><a href="${p.url}" target="_blank" rel="noopener">Fiche Paris.fr ↗</a></div>` : ""}`);
+      const key = facilityKey(p);
+      state.facilityByKey[key] = { marker: l, kind, props: p };
+      l.bindPopup(() => facilityPopup(p, kind, key));
       l.bindTooltip(p.nom || k.label, { direction: "top", offset: [0, -12] });
     },
   });
 }
+
+// Clé stable d'un équipement (nom + adresse).
+function facilityKey(p) { return `${p.nom || ""}|${p.adresse || ""}`; }
+
+function facilityPopup(p, kind, key) {
+  const k = FACILITY_KINDS[kind];
+  // Un établissement senior climatisé est lui-même un refuge : on peut le
+  // sortir des priorités « canicule » (clic). Donnée non fournie par la source
+  // -> choix laissé à l'utilisateur.
+  let acBtn = "";
+  if (kind === "senior") {
+    const excluded = state.excludedFacilities && state.excludedFacilities.has(key);
+    acBtn = excluded
+      ? `<button class="ombr-btn on" onclick="toggleFacilityExcluded('${cssEsc(key)}')">↩︎ Réintégrer aux priorités</button>`
+      : `<button class="ombr-btn" onclick="toggleFacilityExcluded('${cssEsc(key)}')">❄️ Marquer « climatisé » <small>(hors priorités)</small></button>`;
+  }
+  return `<div class="popup-title">${k.emoji} ${p.nom || k.label}</div>
+    <div style="color:${k.color};font-weight:600">${p.categorie || k.label}</div>
+    ${p.adresse ? `<div>${p.adresse}</div>` : ""}
+    ${p.url ? `<div><a href="${p.url}" target="_blank" rel="noopener">Fiche Paris.fr ↗</a></div>` : ""}
+    ${acBtn}`;
+}
+
+function cssEsc(s) { return String(s).replace(/\\/g, "\\\\").replace(/'/g, "\\'"); }
+
+// Exclut / réintègre un établissement (ex. senior climatisé) des priorités.
+function toggleFacilityExcluded(key) {
+  if (!state.excludedFacilities) return;
+  if (state.excludedFacilities.has(key)) state.excludedFacilities.delete(key);
+  else state.excludedFacilities.add(key);
+  computeVulnerability();
+  const fm = state.facilityByKey[key];
+  if (fm && fm.marker.isPopupOpen && fm.marker.isPopupOpen())
+    fm.marker.setPopupContent(facilityPopup(fm.props, fm.kind, key));
+}
+window.toggleFacilityExcluded = toggleFacilityExcluded;
 
 /* -------------------- Points d'intérêt « fraîcheur » -------------------- */
 // Marqueur rond (fontaines, refuges) distinct des équipements en goutte.
@@ -568,7 +602,10 @@ async function init() {
     // Identifiant stable par tronçon (pour les ombrières) + index des couches.
     troncons.features.forEach((f, i) => { f.properties._id = i; });
     state.ombrieres = new Set();   // ids des tronçons équipés d'une ombrière
+    state.ombriereMode = false;    // mode « pose » : clic rue = pose directe
     state.streetLayers = {};       // _id -> couche Leaflet (pour MAJ du popup)
+    state.excludedFacilities = new Set(); // établissements climatisés exclus
+    state.facilityByKey = {};      // clé -> marqueur d'équipement (pour MAJ popup)
     // Point représentatif (milieu) de chaque tronçon, pour retrouver vite la
     // rue la plus proche d'un équipement (score de vulnérabilité).
     state.tronconPts = troncons.features.map((f) => {
@@ -639,6 +676,8 @@ async function init() {
       onEachFeature: (f, l) => {
         state.streetLayers[f.properties._id] = l;
         l.bindPopup(() => streetPopup(f));
+        // En mode « pose », un clic sur la rue pose/retire directement l'ombrière.
+        l.on("click", () => { if (state.ombriereMode) toggleOmbriere(f.properties._id); });
       },
     }).addTo(map);
 
@@ -725,13 +764,16 @@ function computeVulnerability() {
   if (!state.tronconPts || !state.facilityMarkers.length) return;
   const scored = [];
   for (const fm of state.facilityMarkers) {
+    // Établissement marqué « climatisé » (refuge) -> hors priorités.
+    const excluded = state.excludedFacilities &&
+      state.excludedFacilities.has(facilityKey(fm.props));
     const props = nearestStreetProps(fm.latlng.lat, fm.latlng.lng);
     const temp = props ? feltTemperature(props, state.hour, state.scenario).temp : 0;
     const score = Math.round(heatNorm(temp) * (VULN_WEIGHT[fm.kind] || 0.5) * 100);
-    fm.score = score; fm.temp = temp;
-    const tier = score >= 60 ? "high" : score >= 40 ? "med" : "low";
+    fm.score = score; fm.temp = temp; fm.excluded = excluded;
+    const tier = excluded ? null : (score >= 60 ? "high" : score >= 40 ? "med" : "low");
     fm.marker.setIcon(facilityIcon(fm.kind, tier));
-    scored.push(fm);
+    if (!excluded) scored.push(fm);
   }
   scored.sort((a, b) => b.score - a.score);
 
@@ -768,11 +810,33 @@ function toggleOmbriere(id) {
   else state.ombrieres.add(id);
   rebuildOmbriereCasing();
   refreshHeat();
-  // Rafraîchit le popup ouvert du tronçon concerné.
+  // Rafraîchit le popup ouvert du tronçon concerné (mode info uniquement).
   const l = state.streetLayers[id];
   if (l && l.isPopupOpen && l.isPopupOpen()) l.setPopupContent(streetPopup(l.feature));
 }
 window.toggleOmbriere = toggleOmbriere;
+
+// Mode « pose » : on entre dans le mode, puis chaque clic sur une rue pose ou
+// retire une ombrière (pas de popup). Plus simple, surtout sur mobile.
+function setOmbriereMode(on) {
+  state.ombriereMode = !!on;
+  // En mode pose, on retire les popups des rues (le clic doit poser, pas ouvrir).
+  Object.values(state.streetLayers).forEach((l) => {
+    if (state.ombriereMode) l.unbindPopup();
+    else l.bindPopup(() => streetPopup(l.feature));
+  });
+  map.closePopup();
+  const mapEl = document.getElementById("map");
+  if (mapEl) mapEl.classList.toggle("placing", state.ombriereMode);
+  const b = document.getElementById("ombrModeBtn");
+  if (b) {
+    b.textContent = state.ombriereMode
+      ? "✓ Mode pose actif — cliquez les rues (terminer)"
+      : "✏️ Activer le mode pose";
+    b.classList.toggle("on", state.ombriereMode);
+  }
+}
+window.setOmbriereMode = setOmbriereMode;
 
 // Redessine le liseré cyan sous les rues équipées.
 function rebuildOmbriereCasing() {
@@ -796,7 +860,7 @@ function updateOmbriereReadout() {
   if (!box) return;
   const ids = state.ombrieres ? [...state.ombrieres] : [];
   if (!ids.length) {
-    box.innerHTML = '<span class="ombr-empty">Cliquez une rue puis « Poser une ombrière » pour tester son effet.</span>';
+    box.innerHTML = '<span class="ombr-empty">Activez le mode pose, puis cliquez les rues à ombrager.</span>';
     return;
   }
   let sum = 0;

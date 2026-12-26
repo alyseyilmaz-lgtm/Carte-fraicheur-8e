@@ -140,10 +140,19 @@ scénario courants) et on la pondère par la **vulnérabilité du public**
 **score 0–100**. Les marqueurs les plus exposés reçoivent un **anneau rouge /
 orange** et un classement **« Priorités canicule »** s'affiche dans le panneau.
 
+> **Établissements seniors climatisés.** La source (équipements municipaux)
+> n'indique pas la climatisation. Or un club / une résidence senior **climatisé
+> est lui-même un refuge** : ses occupants sont protégés, il ne devrait donc pas
+> peser dans les priorités *extérieures*. On peut donc, d'un clic sur le marqueur,
+> le **marquer « climatisé »** → il sort du classement « Priorités canicule »
+> (choix laissé à l'utilisateur, faute de donnée automatique).
+
 ### Ombrières — test « et si ? » (aide à la décision)
 
-On peut **poser une voile d'ombrage** (ombrière) sur n'importe quel tronçon :
-clic sur la rue → bouton **« Poser une ombrière ici »**. Le tronçon bascule alors
+On peut **poser une voile d'ombrage** (ombrière) sur n'importe quel tronçon.
+On active le **mode pose** (bouton dédié), puis **chaque clic sur une rue** pose
+ou retire une ombrière (idéal sur mobile) ; hors mode, le clic ouvre la fiche de
+la rue avec un bouton « Poser une ombrière ». Le tronçon bascule alors
 en **ombre** (le soleil direct est bloqué, comme sous une voile) et la carte
 **recalcule le ressenti** — rue, classement de vulnérabilité des écoles/crèches
 proches, et une synthèse **« baisse moyenne −X °C »**. Les rues équipées sont
