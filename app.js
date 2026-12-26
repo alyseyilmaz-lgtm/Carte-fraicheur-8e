@@ -23,8 +23,11 @@ const SCENARIOS = {
 
 const ALGO = {
   bitume: 2.5,        // malus asphalte (°C), constant sur les rues
-  fraicheurMax: 4.5,  // bonus évapotranspiration maxi (°C) au contact d'un espace frais
-  coolDistM: 30,      // portée du bonus de fraîcheur (m)
+  fraicheurMax: 4.5,  // bonus maxi (°C) au contact d'un parc / point d'eau
+  coolDistM: 30,      // portée du bonus parc (m)
+  treeUnit: 0.45,     // bonus par arbre proche (°C)
+  treeCapN: 5,        // nb d'arbres au-delà duquel le bonus arbres plafonne
+  fraicheurCap: 5.5,  // bonus de fraîcheur total maxi (°C)
   shadeMin: 2,        // modificateur d'ombre minimal (rue à l'ombre)
   shadeSpan: 10,      // amplitude ombre -> plein soleil (shadeMin+shadeSpan = +12 midi)
   streetWidthM: 16,   // largeur indicative de rue pour la part d'ombre portée
@@ -114,11 +117,17 @@ function orientationLabel(bearing) {
   return best[1];
 }
 
-/** Bonus de fraîcheur, dégradé selon la distance à l'espace frais le + proche. */
+/**
+ * Bonus de fraîcheur = fraîcheur d'un parc/point d'eau proche (dégradée selon
+ * la distance) + ombrage/évapotranspiration des arbres de rue (selon leur
+ * nombre à proximité). Plafonné.
+ */
 function fraicheurBonus(props) {
-  if (!props.cool || props.cool_dist == null) return 0;
-  const f = 1 - props.cool_dist / ALGO.coolDistM;
-  return ALGO.fraicheurMax * Math.max(0, Math.min(1, f));
+  const pd = props.park_dist;
+  const parkB = pd == null ? 0
+    : ALGO.fraicheurMax * Math.max(0, Math.min(1, 1 - pd / ALGO.coolDistM));
+  const treeB = ALGO.treeUnit * Math.min(props.tree_n || 0, ALGO.treeCapN);
+  return Math.min(ALGO.fraicheurCap, parkB + treeB);
 }
 
 /** Température ressentie d'un tronçon + détail des composantes. */
@@ -209,7 +218,8 @@ function streetPopup(feature) {
     <hr style="border:none;border-top:1px solid #ddd;margin:6px 0" />
     <div class="popup-row"><span class="k">Orientation de la rue</span><span>${orientationLabel(p.bearing)}</span></div>
     <div class="popup-row"><span class="k">Hauteur bâti voisin</span><span>${(p.h_bati || 0).toFixed(0)} m</span></div>
-    ${p.cool_dist != null ? `<div class="popup-row"><span class="k">Espace frais le + proche</span><span>${p.cool_dist} m</span></div>` : ""}
+    <div class="popup-row"><span class="k">Parc / eau le + proche</span><span>${p.park_dist != null ? p.park_dist + " m" : "> 30 m"}</span></div>
+    <div class="popup-row"><span class="k">Arbres à proximité</span><span>${p.tree_n || 0}</span></div>
   `;
 }
 
@@ -252,6 +262,27 @@ function facilityLayer(fc, kind) {
   });
 }
 
+/* -------------------- Points d'intérêt « fraîcheur » -------------------- */
+// Marqueur rond (fontaines, refuges) distinct des équipements en goutte.
+function poiLayer(fc, opt) {
+  return L.geoJSON(fc, {
+    pointToLayer: (f, latlng) => L.marker(latlng, {
+      riseOnHover: true,
+      icon: L.divIcon({
+        className: "poi-marker",
+        html: `<span class="poi-pin" style="--c:${opt.color}"><i>${opt.emoji}</i></span>`,
+        iconSize: [22, 22], iconAnchor: [11, 11], popupAnchor: [0, -11],
+      }),
+    }),
+    onEachFeature: (f, l) => {
+      const p = f.properties;
+      const lines = (opt.lines(p) || []).filter(Boolean)
+        .map((t) => `<div>${t}</div>`).join("");
+      l.bindPopup(`<div class="popup-title">${opt.emoji} ${opt.title(p)}</div>${lines}`);
+    },
+  });
+}
+
 /* ----------------------------- Chargement ------------------------------- */
 async function loadGeoJSON(path) {
   const r = await fetch(path);
@@ -262,7 +293,7 @@ async function loadGeoJSON(path) {
 async function init() {
   buildLegendGradient();
   try {
-    const [bound, troncons, verts, ilots, arbres,
+    const [bound, troncons, verts, ilots, arbres, canopee, fontaines, refuges,
            maternelles, elementaires, petiteEnfance, seniors, meta] =
       await Promise.all([
         loadGeoJSON("data/arrondissement_8e.geojson"),
@@ -270,6 +301,9 @@ async function init() {
         loadGeoJSON("data/espaces_verts_8e.geojson"),
         loadGeoJSON("data/ilots_fraicheur_8e.geojson"),
         loadGeoJSON("data/arbres_8e.geojson"),
+        loadGeoJSON("data/canopee_8e.geojson"),
+        loadGeoJSON("data/fontaines_8e.geojson"),
+        loadGeoJSON("data/ilots_equipements_8e.geojson"),
         loadGeoJSON("data/ecoles_maternelles_8e.geojson"),
         loadGeoJSON("data/ecoles_elementaires_8e.geojson"),
         loadGeoJSON("data/petite_enfance_8e.geojson"),
@@ -286,21 +320,43 @@ async function init() {
     }).addTo(map);
     map.fitBounds(boundary.getBounds(), { padding: [20, 20] });
 
-    // Espaces verts (parcs / jardins)
+    // Les entités limitrophes (hors 8e) sont dessinées en plus pâle.
+    const borderMark = (p) => p.in_8e === false
+      ? ' <span class="tag border">limitrophe</span>' : "";
+
+    // Espaces verts (parcs / jardins) — y compris ceux qui bordent le 8e
     state.layers.green = L.geoJSON(verts, {
-      style: { color: "#2e9e5b", weight: 1, fillColor: "#86d6a3", fillOpacity: 0.45 },
+      style: (f) => ({
+        color: "#2e9e5b", weight: 1, fillColor: "#86d6a3",
+        fillOpacity: f.properties.in_8e === false ? 0.22 : 0.45,
+        dashArray: f.properties.in_8e === false ? "3 3" : null,
+      }),
       onEachFeature: (f, l) => l.bindPopup(
-        `<div class="popup-title">${f.properties.nom_ev || "Espace vert"}</div>
+        `<div class="popup-title">${f.properties.nom_ev || "Espace vert"}${borderMark(f.properties)}</div>
          <div>${f.properties.type_ev || ""}</div>`),
     }).addTo(map);
 
     // Îlots de fraîcheur
     state.layers.ilot = L.geoJSON(ilots, {
-      style: { color: "#1f8fb0", weight: 1, fillColor: "#79d0e6", fillOpacity: 0.35 },
+      style: (f) => ({
+        color: "#1f8fb0", weight: 1, fillColor: "#79d0e6",
+        fillOpacity: f.properties.in_8e === false ? 0.18 : 0.35,
+        dashArray: f.properties.in_8e === false ? "3 3" : null,
+      }),
       onEachFeature: (f, l) => l.bindPopup(
-        `<div class="popup-title">${f.properties.nom || "Îlot de fraîcheur"}</div>
+        `<div class="popup-title">${f.properties.nom || "Îlot de fraîcheur"}${borderMark(f.properties)}</div>
          <div>${f.properties.type || ""}</div>`),
     }).addTo(map);
+
+    // Canopée : arbres de rue (petits points, sous les rues). Masqué par défaut.
+    state.layers.canopee = L.geoJSON(canopee, {
+      pointToLayer: (f, latlng) => L.circleMarker(latlng, {
+        radius: 2.2, color: "#2f9e4f", fillColor: "#43c463", fillOpacity: 0.85, weight: 0,
+      }),
+      onEachFeature: (f, l) => l.bindPopup(
+        `<div class="popup-title">🌿 ${f.properties.espece || "Arbre"}</div>
+         ${f.properties.hauteur ? `<div>Hauteur : ${f.properties.hauteur} m</div>` : ""}`),
+    });
 
     // Rues colorées par chaleur ressentie (au-dessus des zones)
     state.layers.heat = L.geoJSON(troncons, {
@@ -324,6 +380,21 @@ async function init() {
     state.layers.elementaire = facilityLayer(elementaires, "elementaire").addTo(map);
     state.layers.petiteEnfance = facilityLayer(petiteEnfance, "petiteEnfance").addTo(map);
     state.layers.senior = facilityLayer(seniors, "senior").addTo(map);
+
+    // Fontaines à boire (points de rafraîchissement)
+    state.layers.fontaine = poiLayer(fontaines, {
+      emoji: "💧", color: "#2b83ba",
+      title: (p) => "Fontaine à boire" + (p.modele ? ` — ${p.modele}` : ""),
+      lines: (p) => [p.voie, p.dispo ? `Disponibilité : ${p.dispo}` : ""],
+    }).addTo(map);
+
+    // Îlots de fraîcheur — équipements (refuges : piscines, lieux frais)
+    state.layers.refuge = poiLayer(refuges, {
+      emoji: "❄️", color: "#5a9fd4",
+      title: (p) => p.nom || "Îlot de fraîcheur",
+      lines: (p) => [p.type, p.adresse,
+        p.canicule && p.canicule !== "Non" ? `Ouverture canicule : ${p.canicule}` : ""],
+    }).addTo(map);
 
     renderStats(meta);
     updateSunInfo();
@@ -353,7 +424,7 @@ function renderStats(meta) {
   const c = meta.counts;
   document.getElementById("stats").innerHTML =
     `<b>${c.troncons}</b> tronçons de rue · <b>${c.troncons_frais}</b> à proximité d'un espace frais<br />` +
-    `<b>${c.espaces_verts}</b> espaces verts · <b>${c.ilots_fraicheur}</b> îlots de fraîcheur · <b>${c.arbres}</b> arbres remarquables<br />` +
+    `<b>${c.espaces_verts}</b> espaces verts · <b>${c.ilots_fraicheur}</b> îlots · 🌿 <b>${c.canopee}</b> arbres · 💧 <b>${c.fontaines}</b> fontaines · ❄️ <b>${c.ilots_equipements}</b> refuges<br />` +
     `🧸 <b>${c.ecoles_maternelles}</b> maternelles · 🏫 <b>${c.ecoles_elementaires}</b> élémentaires · 👶 <b>${c.petite_enfance}</b> crèches/haltes · 👵 <b>${c.seniors}</b> seniors<br />` +
     `Hauteur moyenne du bâti : <b>${meta.h_bati.mean} m</b> (max ${meta.h_bati.max} m, ${c.batiments_indexes.toLocaleString("fr")} bâtiments analysés)`;
 }
@@ -373,6 +444,7 @@ document.querySelectorAll('input[name="scenario"]').forEach((r) =>
 
 const toggles = {
   layHeat: "heat", layGreen: "green", layIlot: "ilot", layTree: "tree",
+  layCanopee: "canopee", layFontaine: "fontaine", layRefuge: "refuge",
   layMaternelle: "maternelle", layElementaire: "elementaire",
   layPetiteEnfance: "petiteEnfance", laySenior: "senior",
 };

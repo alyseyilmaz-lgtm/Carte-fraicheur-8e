@@ -52,10 +52,26 @@ haltes-garderies, et établissements pour personnes âgées / seniors.
 > source officielle correspondante : il fonctionne donc même sans les fichiers
 > d'origine.
 
+Sont aussi récupérés et filtrés sur le 8e (+ marge, voir ci-dessous) :
+la **canopée** (arbres de rue, source `arbres-plantes-hors-peuplement-forestier`),
+les **fontaines à boire** (`fontaines-a-boire`) et les **îlots de fraîcheur –
+équipements** / refuges (`ilots-de-fraicheur-equipements-activites`).
+
 Sorties dans `data/` : `arrondissement_8e.geojson`, `troncon_8e.geojson`,
 `espaces_verts_8e.geojson`, `ilots_fraicheur_8e.geojson`, `arbres_8e.geojson`,
+`canopee_8e.geojson`, `fontaines_8e.geojson`, `ilots_equipements_8e.geojson`,
 `ecoles_maternelles_8e.geojson`, `ecoles_elementaires_8e.geojson`,
 `petite_enfance_8e.geojson`, `seniors_8e.geojson`, `meta.json`.
+
+### Effet de bord : une marge autour du 8e
+
+Les sources de **fraîcheur** (espaces verts, îlots, arbres) ne sont pas limitées
+au strict polygone du 8e mais à une **marge de 120 m** autour de sa limite. Sans
+cela, un parc du 17e qui borde le 8e n'existerait pas dans le calcul et les rues
+de la bordure seraient artificiellement « chaudes ». Les entités situées hors du
+8e sont conservées pour le calcul **et** affichées (en plus pâle, marquées
+« limitrophe »). Inutile en revanche de charger tout Paris : une marge suffit à
+corriger le biais de bordure sans alourdir l'application.
 
 ## 🌡️ Modèle de chaleur ressentie
 
@@ -73,7 +89,7 @@ T_ressentie = T_base
 | **T_base** | Normal **28 °C**, Canicule **38 °C** (réf. station Montsouris) |
 | **Ombre / soleil** | Modèle **continu et orienté** (rue-canyon, sans bascule brutale). On combine : (1) l'**ombre portée** par le bâti voisin = `hauteur ÷ tan(élévation)` ; (2) un **facteur d'orientation** = part de cette ombre qui tombe *en travers* de la rue, selon l'angle entre l'axe de la rue et l'**azimut du soleil** (soleil perpendiculaire → ombre maximale ; soleil dans l'axe → la lumière s'engouffre, ombrage résiduel) ; (3) la **part de soleil** 0→100 % = 1 − (ombre_en_travers ÷ largeur de rue) ; (4) une **puissance du rayonnement** ∝ sin(élévation). `modificateur = +2 °C + 10 × part_soleil × puissance`, soit **+2 °C** à l'ombre et jusqu'à **+12 °C** sur une rue ouverte en plein midi. Conséquence réaliste : à midi (soleil au Sud) les rues **Nord-Sud** chauffent plus (~+2,5 °C de médiane) que les rues **Est-Ouest**, et les rues ensoleillées changent au fil des heures selon la course du soleil. |
 | **Bitume** | **+2,5 °C** constant sur toutes les rues (asphalte). |
-| **Fraîcheur** | jusqu'à **−4,5 °C**, **dégradé selon la distance** (−4,5 °C au contact, 0 au-delà de 30 m) d'un espace vert, d'un îlot de fraîcheur ou d'un arbre remarquable (évapotranspiration). |
+| **Fraîcheur** | somme de deux effets, plafonnée à **−5,5 °C** : (a) **parc / point d'eau** proche, jusqu'à **−4,5 °C** dégradé selon la distance (−4,5 °C au contact, 0 au-delà de 30 m) ; (b) **arbres de rue** : −0,45 °C par arbre présent dans un rayon de 20 m, jusqu'à 5 arbres (ombrage + évapotranspiration). |
 
 > **Pourquoi un modèle continu ?** La version initiale classait chaque rue en
 > « ensoleillée » (+12 °C) ou « ombragée » (+2 °C) de façon binaire : quand le

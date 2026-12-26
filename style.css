@@ -218,6 +218,24 @@ input[type="range"] {
 }
 .fac-pin > i { transform: rotate(45deg); font-style: normal; line-height: 1; }
 
+/* Round POI markers (fountains, refuges) */
+.poi-marker { background: none; border: none; }
+.poi-pin {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  font-size: 12px;
+  background: #fff;
+  border: 2px solid var(--c, #888);
+  border-radius: 50%;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, .3);
+}
+.poi-pin > i { font-style: normal; line-height: 1; }
+
+.tag.border { background: #eceff3; color: #5a6b7b; }
+
 /* little colour dot in the layer list */
 .chk .dot {
   width: 10px;
