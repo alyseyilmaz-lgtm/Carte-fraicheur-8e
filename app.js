@@ -16,9 +16,11 @@
 "use strict";
 
 /* ----------------------------- Paramètres ------------------------------- */
+// rh = humidité relative représentative du scénario (%). Le ressenti (humidex)
+// dépend de la température de l'air ET de l'humidité.
 const SCENARIOS = {
-  normal:   { label: "Normal",   tBase: 28 },
-  canicule: { label: "Canicule", tBase: 38 },
+  normal:   { label: "Normal",   tBase: 28, rh: 50 },
+  canicule: { label: "Canicule", tBase: 38, rh: 35 },
 };
 
 const ALGO = {
@@ -30,11 +32,20 @@ const ALGO = {
   fraicheurCap: 5.5,  // bonus de fraîcheur total maxi (°C)
   shadeMin: 2,        // modificateur d'ombre minimal (rue à l'ombre)
   shadeSpan: 10,      // amplitude ombre -> plein soleil (shadeMin+shadeSpan = +12 midi)
-  streetWidthM: 16,   // largeur indicative de rue pour la part d'ombre portée
+  streetWidthM: 16,   // largeur de rue par défaut si inconnue (m)
   crossMin: 0.55,     // ombrage résiduel quand le soleil est dans l'axe de la rue
+  humidexCap: 6,      // surcharge d'humidité maxi ajoutée au ressenti (°C)
   sunPeakHour: 14,    // midi solaire approx. (été, heure légale)
   sunMaxElevDeg: 62,  // élévation solaire maxi (été à Paris)
   dayWidth: 6.8,      // demi-amplitude de la course solaire (lissage jour)
+};
+
+// Pondération de vulnérabilité à la chaleur des publics sensibles (0..1).
+const VULN_WEIGHT = {
+  senior: 1.0,        // personnes âgées : surmortalité la plus forte en canicule
+  petiteEnfance: 0.9, // nourrissons / très jeunes enfants
+  maternelle: 0.75,
+  elementaire: 0.6,
 };
 
 // Échelle de couleurs : du frais (bleu/vert) au très chaud (rouge/violet)
@@ -53,8 +64,10 @@ const COLOR_STOPS = [
 const state = {
   hour: 14,
   scenario: "normal",
+  mode: "heat",       // "heat" = chaleur ressentie | "shade" = ombre/soleil
   troncons: null,
   layers: {},
+  facilityMarkers: [], // { marker, kind, latlng } pour le score de vulnérabilité
 };
 
 /* =============================== Modèle solaire ========================== */
@@ -92,19 +105,38 @@ function sunStrength(hour) {
  *   -> rue à l'ombre : +2 °C ; rue ouverte en plein midi : +12 °C.
  * Tous les facteurs varient continûment avec l'heure : pas de saut brutal.
  */
-function shadeModifier(hour, hBati, bearing) {
+function shadeModifier(hour, hBati, bearing, width) {
   const elevDeg = sunElevation(hour);
   const shadowLen = hBati > 0 ? hBati / Math.tan(elevDeg * DEG) : 0;
+  const w = width && width > 0 ? width : ALGO.streetWidthM;
 
   // Angle aigu (0-90°) entre l'axe de la rue et la direction du soleil.
   let align = Math.abs(sunAzimuth(hour) - (bearing || 0)) % 180;
   if (align > 90) align = 180 - align;
   const cross = ALGO.crossMin + (1 - ALGO.crossMin) * Math.sin(align * DEG);
 
-  const exposure = Math.max(0, Math.min(1, 1 - (shadowLen * cross) / ALGO.streetWidthM));
+  // Part de soleil = 1 − (ombre en travers / largeur réelle de la rue).
+  // Une avenue large reste au soleil ; une ruelle étroite s'ombrage vite.
+  const exposure = Math.max(0, Math.min(1, 1 - (shadowLen * cross) / w));
   const strength = sunStrength(hour);
   const value = ALGO.shadeMin + ALGO.shadeSpan * exposure * strength;
-  return { value, exposure, elevDeg, align, sunlit: exposure * strength > 0.45 };
+  return { value, exposure, strength, elevDeg, align, sunlit: exposure * strength > 0.45 };
+}
+
+/**
+ * Surcharge d'humidité (humidex). On calcule le point de rosée (Magnus) à partir
+ * de la température de l'air du scénario et de son humidité relative, puis
+ * l'humidex ; la surcharge = humidex − T_air, bornée (ALGO.humidexCap).
+ * Calculée sur l'air du scénario (pas sur la chaleur radiative des rues) pour
+ * ne pas compter deux fois le rayonnement.
+ */
+function humidexSurcharge(tAir, rh) {
+  const a = 17.27, b = 237.7;
+  const alpha = Math.log(Math.max(1, rh) / 100) + (a * tAir) / (b + tAir);
+  const dew = (b * alpha) / (a - alpha);
+  const e = 6.11 * Math.exp(5417.7530 * (1 / 273.16 - 1 / (273.15 + dew)));
+  const humidex = tAir + 0.5555 * (e - 10);
+  return Math.max(0, Math.min(ALGO.humidexCap, humidex - tAir));
 }
 
 /** Libellé d'orientation d'une rue (axe non orienté) à partir de son cap. */
@@ -132,12 +164,14 @@ function fraicheurBonus(props) {
 
 /** Température ressentie d'un tronçon + détail des composantes. */
 function feltTemperature(props, hour, scenario) {
-  const tBase = SCENARIOS[scenario].tBase;
-  const shade = shadeModifier(hour, props.h_bati || 0, props.bearing);
+  const sc = SCENARIOS[scenario];
+  const tBase = sc.tBase;
+  const shade = shadeModifier(hour, props.h_bati || 0, props.bearing, props.width_m);
   const bitume = ALGO.bitume;
   const fraicheur = fraicheurBonus(props);
-  const temp = tBase + shade.value + bitume - fraicheur;
-  return { temp, tBase, shade, bitume, fraicheur };
+  const humidity = humidexSurcharge(tBase, sc.rh);
+  const temp = tBase + shade.value + bitume - fraicheur + humidity;
+  return { temp, tBase, shade, bitume, fraicheur, humidity, rh: sc.rh };
 }
 
 /* =============================== Couleurs ================================ */
@@ -161,22 +195,48 @@ function colorForTemp(temp) {
   return `rgb(${last[0]},${last[1]},${last[2]})`;
 }
 
+// Mode « ombre » : du bleu ardoise (rue à l'ombre) au jaune (plein soleil).
+// L'intensité suit la part de soleil effective (exposition × puissance du soleil).
+const SHADE_SHADOW = [44, 62, 88];   // ombragé (bleu ardoise foncé)
+const SHADE_SUN = [247, 208, 70];    // plein soleil (jaune)
+function shadeColorFor(sunFraction) {
+  const f = Math.max(0, Math.min(1, sunFraction));
+  const r = Math.round(lerp(SHADE_SHADOW[0], SHADE_SUN[0], f));
+  const g = Math.round(lerp(SHADE_SHADOW[1], SHADE_SUN[1], f));
+  const b = Math.round(lerp(SHADE_SHADOW[2], SHADE_SUN[2], f));
+  return `rgb(${r},${g},${b})`;
+}
+
 // Repères numériques affichés sous la barre de couleur.
 const LEGEND_TICKS = [26, 30, 34, 38, 42, 46, 50, 53];
 
-function buildLegendGradient() {
+function buildLegend() {
+  const label = document.getElementById("legendLabel");
+  const bar = document.getElementById("legendBar");
+  const ticks = document.getElementById("legendTicks");
+  const cats = document.getElementById("legendCats");
+
+  if (state.mode === "shade") {
+    label.textContent = "Légende — ombre / soleil";
+    bar.style.background =
+      `linear-gradient(90deg, rgb(${SHADE_SHADOW.join(",")}), rgb(${SHADE_SUN.join(",")}))`;
+    ticks.innerHTML = "";
+    cats.innerHTML = "<span>À l'ombre</span><span>Mi-ombre</span><span>Plein soleil</span>";
+    return;
+  }
+
+  label.textContent = "Légende — chaleur ressentie (°C)";
   const stops = COLOR_STOPS.map(([p, c]) =>
     `rgb(${c[0]},${c[1]},${c[2]}) ${Math.round(p * 100)}%`).join(", ");
-  document.getElementById("legendBar").style.background =
-    `linear-gradient(90deg, ${stops})`;
-
-  // Graduation chiffrée positionnée sur l'échelle de température.
-  const box = document.getElementById("legendTicks");
-  box.innerHTML = LEGEND_TICKS.map((t) => {
+  bar.style.background = `linear-gradient(90deg, ${stops})`;
+  ticks.innerHTML = LEGEND_TICKS.map((t) => {
     const pct = ((t - TEMP_MIN) / (TEMP_MAX - TEMP_MIN)) * 100;
-    const label = t === TEMP_MAX ? `${t}+` : `${t}`;
-    return `<span class="tick" style="left:${pct}%"><i></i>${label}</span>`;
+    const txt = t === TEMP_MAX ? `${t}+` : `${t}`;
+    return `<span class="tick" style="left:${pct}%"><i></i>${txt}</span>`;
   }).join("");
+  cats.innerHTML =
+    "<span>Frais</span><span>Confortable</span><span>Chaud</span>" +
+    "<span>Très chaud</span><span>Extrême</span>";
 }
 
 /* =============================== Carte =================================== */
@@ -207,9 +267,19 @@ state.layers.labels = L.tileLayer(
 
 /* ----------------------------- Styles couches --------------------------- */
 function streetStyle(feature) {
-  const { temp } = feltTemperature(feature.properties, state.hour, state.scenario);
-  feature.properties._temp = temp;
-  return { color: colorForTemp(temp), weight: 5, opacity: 0.9, lineCap: "round" };
+  const d = feltTemperature(feature.properties, state.hour, state.scenario);
+  feature.properties._temp = d.temp;
+  if (state.mode === "shade") {
+    // Couleur = part de soleil effective ; au soleil = trait plus marqué.
+    const sun = d.shade.exposure * d.shade.strength;
+    return {
+      color: shadeColorFor(sun),
+      weight: 3 + 3 * sun,
+      opacity: 0.95,
+      lineCap: "round",
+    };
+  }
+  return { color: colorForTemp(d.temp), weight: 5, opacity: 0.9, lineCap: "round" };
 }
 
 function streetPopup(feature) {
@@ -228,9 +298,11 @@ function streetPopup(feature) {
     <div class="popup-row"><span class="k">Base météo</span><span>${d.tBase} °C</span></div>
     <div class="popup-row"><span class="k">Ombre / soleil</span><span>+${d.shade.value.toFixed(1)} °C <small>(${expoPct}% au soleil)</small></span></div>
     <div class="popup-row"><span class="k">Bitume</span><span>+${d.bitume.toFixed(1)} °C</span></div>
+    <div class="popup-row"><span class="k">Humidité (humidex)</span><span>+${d.humidity.toFixed(1)} °C <small>(${d.rh}% HR)</small></span></div>
     <div class="popup-row"><span class="k">Fraîcheur</span><span>${d.fraicheur ? "-" + d.fraicheur.toFixed(1) : "0.0"} °C</span></div>
     <hr style="border:none;border-top:1px solid #ddd;margin:6px 0" />
     <div class="popup-row"><span class="k">Orientation de la rue</span><span>${orientationLabel(p.bearing)}</span></div>
+    <div class="popup-row"><span class="k">Largeur de la rue</span><span>${p.width_m != null ? p.width_m + " m" : "—"}</span></div>
     <div class="popup-row"><span class="k">Hauteur bâti voisin</span><span>${(p.h_bati || 0).toFixed(0)} m</span></div>
     <div class="popup-row"><span class="k">Parc / eau le + proche</span><span>${p.park_dist != null ? p.park_dist + " m" : "> 30 m"}</span></div>
     <div class="popup-row"><span class="k">Arbres à proximité</span><span>${p.tree_n || 0}</span></div>
@@ -247,11 +319,12 @@ const FACILITY_KINDS = {
   senior:        { emoji: "👵", color: "#6a5acd", label: "Personnes âgées / seniors" },
 };
 
-function facilityIcon(kind) {
+function facilityIcon(kind, tier) {
   const k = FACILITY_KINDS[kind];
+  const pri = tier ? ` pri-${tier}` : "";
   return L.divIcon({
     className: "fac-marker",
-    html: `<span class="fac-pin" style="--c:${k.color}"><i>${k.emoji}</i></span>`,
+    html: `<span class="fac-pin${pri}" style="--c:${k.color}"><i>${k.emoji}</i></span>`,
     iconSize: [26, 26],
     iconAnchor: [13, 13],
     popupAnchor: [0, -12],
@@ -261,9 +334,12 @@ function facilityIcon(kind) {
 function facilityLayer(fc, kind) {
   const k = FACILITY_KINDS[kind];
   return L.geoJSON(fc, {
-    pointToLayer: (f, latlng) => L.marker(latlng, {
-      icon: facilityIcon(kind), riseOnHover: true,
-    }),
+    pointToLayer: (f, latlng) => {
+      const m = L.marker(latlng, { icon: facilityIcon(kind), riseOnHover: true });
+      // Mémorisé pour le score de vulnérabilité (chaleur locale × public).
+      state.facilityMarkers.push({ marker: m, kind, latlng, props: f.properties });
+      return m;
+    },
     onEachFeature: (f, l) => {
       const p = f.properties;
       l.bindPopup(
@@ -305,7 +381,7 @@ async function loadGeoJSON(path) {
 }
 
 async function init() {
-  buildLegendGradient();
+  buildLegend();
   try {
     const [bound, troncons, verts, ilots, arbres, canopee, fontaines, refuges,
            maternelles, elementaires, petiteEnfance, seniors, meta] =
@@ -326,6 +402,12 @@ async function init() {
       ]);
 
     state.troncons = troncons;
+    // Point représentatif (milieu) de chaque tronçon, pour retrouver vite la
+    // rue la plus proche d'un équipement (score de vulnérabilité).
+    state.tronconPts = troncons.features.map((f) => {
+      const c = midCoord(f.geometry);
+      return c ? { lat: c[1], lng: c[0], props: f.properties } : null;
+    }).filter(Boolean);
 
     // Limite de l'arrondissement
     const boundary = L.geoJSON(bound, {
@@ -412,6 +494,7 @@ async function init() {
 
     renderStats(meta);
     updateSunInfo();
+    computeVulnerability();
   } catch (err) {
     document.getElementById("stats").innerHTML =
       `<b>Erreur de chargement.</b><br />${err.message}<br /><br />` +
@@ -421,12 +504,76 @@ async function init() {
   }
 }
 
+/* -------------------- Score de vulnérabilité à la chaleur --------------- */
+// Milieu géométrique d'une (Multi)LineString -> [lon, lat].
+function midCoord(geom) {
+  if (!geom) return null;
+  let line = null;
+  if (geom.type === "LineString") line = geom.coordinates;
+  else if (geom.type === "MultiLineString") line = geom.coordinates[0];
+  if (!line || !line.length) return null;
+  return line[Math.floor(line.length / 2)];
+}
+
+// Rue la plus proche d'un point (recherche linéaire sur les milieux de tronçon).
+function nearestStreetProps(lat, lng) {
+  let best = null, bd = Infinity;
+  const kx = Math.cos(lat * DEG);
+  for (const t of state.tronconPts) {
+    const dx = (t.lng - lng) * kx, dy = t.lat - lat;
+    const d = dx * dx + dy * dy;
+    if (d < bd) { bd = d; best = t; }
+  }
+  return best ? best.props : null;
+}
+
+// Normalise une température ressentie en indice 0..1 (30 °C -> 0, 56 °C -> 1).
+// Plage large pour que, même en canicule (rues très chaudes), le score reste
+// discriminant selon l'emplacement et ne sature pas tout en haut.
+function heatNorm(temp) {
+  return Math.max(0, Math.min(1, (temp - 30) / 26));
+}
+
+/**
+ * Pour chaque équipement sensible : chaleur ressentie de la rue la plus proche
+ * (heure + scénario courants) × poids de vulnérabilité du public = score 0..100.
+ * Met à jour l'anneau de priorité des marqueurs et la liste « Priorités canicule ».
+ */
+function computeVulnerability() {
+  if (!state.tronconPts || !state.facilityMarkers.length) return;
+  const scored = [];
+  for (const fm of state.facilityMarkers) {
+    const props = nearestStreetProps(fm.latlng.lat, fm.latlng.lng);
+    const temp = props ? feltTemperature(props, state.hour, state.scenario).temp : 0;
+    const score = Math.round(heatNorm(temp) * (VULN_WEIGHT[fm.kind] || 0.5) * 100);
+    fm.score = score; fm.temp = temp;
+    const tier = score >= 60 ? "high" : score >= 40 ? "med" : "low";
+    fm.marker.setIcon(facilityIcon(fm.kind, tier));
+    scored.push(fm);
+  }
+  scored.sort((a, b) => b.score - a.score);
+
+  const list = document.getElementById("vulnList");
+  list.innerHTML = scored.slice(0, 8).map((fm) => {
+    const k = FACILITY_KINDS[fm.kind];
+    const tier = fm.score >= 60 ? "high" : fm.score >= 40 ? "med" : "low";
+    const name = (fm.props && fm.props.nom) || k.label;
+    return `<li class="vuln-item pri-${tier}">
+      <span class="v-rank" style="--c:${k.color}">${k.emoji}</span>
+      <span class="v-name" title="${name}">${name}</span>
+      <span class="v-score">${fm.score}</span>
+      <span class="v-temp">${fm.temp.toFixed(0)}°</span>
+    </li>`;
+  }).join("");
+}
+
 /* ----------------------------- Mises à jour ----------------------------- */
 function refreshHeat() {
   if (state.layers.heat) {
     state.layers.heat.setStyle(streetStyle);
   }
   updateSunInfo();
+  computeVulnerability();
 }
 
 function updateSunInfo() {
@@ -440,7 +587,9 @@ function renderStats(meta) {
     `<b>${c.troncons}</b> tronçons de rue · <b>${c.troncons_frais}</b> à proximité d'un espace frais<br />` +
     `<b>${c.espaces_verts}</b> espaces verts · <b>${c.ilots_fraicheur}</b> îlots · 🌿 <b>${c.canopee}</b> arbres · 💧 <b>${c.fontaines}</b> fontaines · ❄️ <b>${c.ilots_equipements}</b> refuges<br />` +
     `🧸 <b>${c.ecoles_maternelles}</b> maternelles · 🏫 <b>${c.ecoles_elementaires}</b> élémentaires · 👶 <b>${c.petite_enfance}</b> crèches/haltes · 👵 <b>${c.seniors}</b> seniors<br />` +
-    `Hauteur moyenne du bâti : <b>${meta.h_bati.mean} m</b> (max ${meta.h_bati.max} m, ${c.batiments_indexes.toLocaleString("fr")} bâtiments analysés)`;
+    `Bâti : hauteur moy. <b>${meta.h_bati.mean} m</b> (max ${meta.h_bati.max} m) · ` +
+    `largeur de rue moy. <b>${meta.width_m ? meta.width_m.mean : "—"} m</b> · ` +
+    `${c.batiments_indexes.toLocaleString("fr")} bâtiments analysés`;
 }
 
 /* ------------------------------ Interface ------------------------------- */
@@ -454,6 +603,11 @@ hourInput.addEventListener("input", (e) => {
 document.querySelectorAll('input[name="scenario"]').forEach((r) =>
   r.addEventListener("change", (e) => {
     if (e.target.checked) { state.scenario = e.target.value; refreshHeat(); }
+  }));
+
+document.querySelectorAll('input[name="mode"]').forEach((r) =>
+  r.addEventListener("change", (e) => {
+    if (e.target.checked) { state.mode = e.target.value; buildLegend(); refreshHeat(); }
   }));
 
 const toggles = {

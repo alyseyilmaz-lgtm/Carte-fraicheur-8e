@@ -382,13 +382,15 @@ def main():
                 return True
         return False
 
-    # 2) Bâti du 8e (API, déjà filtré n_ar=8) -> hauteurs --------------------
+    # 2) Bâti du 8e (API, déjà filtré n_ar=8) -> hauteurs + façades ----------
     print("\n2) Bâti du 8e (récupéré filtré, jamais stocké en entier)")
     bati = fetch_json(URL_BATI)
-    grid = Grid(60.0)  # ~60 m
-    nb = 0
+    grid = Grid(60.0)       # hauteurs (par centroïde) pour h_bati
+    bedges = Grid(45.0)     # segments de façade (pour la largeur des rues)
+    nb = nseg = 0
     for f in bati["features"]:
-        c = centroid(f.get("geometry"))
+        g = f.get("geometry")
+        c = centroid(g)
         if not c:
             continue
         nb_pl = f["properties"].get("nb_pl") or 0
@@ -396,7 +398,67 @@ def main():
         xm, ym = to_m(c[0], c[1])
         grid.add(xm, ym, h)
         nb += 1
-    print(f"  {nb} bâtiments indexés (hauteur ~ nb_niveaux x {FLOOR_HEIGHT_M} m)")
+        # Segments de façade projetés (m), indexés par leur milieu.
+        for ring in iter_rings(g):
+            for i in range(len(ring) - 1):
+                ax, ay = to_m(ring[i][0], ring[i][1])
+                bx, by = to_m(ring[i + 1][0], ring[i + 1][1])
+                bedges.add((ax + bx) / 2.0, (ay + by) / 2.0, (ax, ay, bx, by, h))
+                nseg += 1
+    print(f"  {nb} bâtiments indexés ({nseg} segments de façade) "
+          f"(hauteur ~ nb_niveaux x {FLOOR_HEIGHT_M} m)")
+
+    # Largeur façade-à-façade d'une rue : on échantillonne des points le long de
+    # l'axe, et de chaque côté (gauche/droite) on cherche la façade la plus proche
+    # perpendiculairement. largeur = distance_gauche + distance_droite (médiane).
+    def street_width_m(pts):
+        samples = []
+        acc = 0.0
+        prev = None
+        for lon, lat in pts:
+            x, y = to_m(lon, lat)
+            if prev is not None:
+                acc += math.hypot(x - prev[0], y - prev[1])
+            samples.append((x, y))
+            prev = (x, y)
+        if len(samples) < 2:
+            return None
+        widths = []
+        for i in range(len(samples) - 1):
+            ax, ay = samples[i]
+            bx, by = samples[i + 1]
+            mx, my = (ax + bx) / 2.0, (ay + by) / 2.0
+            dx, dy = bx - ax, by - ay
+            seglen = math.hypot(dx, dy)
+            if seglen < 1e-6:
+                continue
+            # normale unitaire (perpendiculaire à l'axe de la rue)
+            nx, ny = -dy / seglen, dx / seglen
+            d_pos = d_neg = float("inf")
+            for _cx, _cy, (ex, ey, fx, fy, _h) in bedges.near(mx, my, 45.0):
+                d = dist_point_seg_m(mx, my, ex, ey, fx, fy)
+                if d > 45.0:
+                    continue
+                # côté : signe de la projection du milieu de façade sur la normale
+                side = ((ex + fx) / 2.0 - mx) * nx + ((ey + fy) / 2.0 - my) * ny
+                if side >= 0:
+                    d_pos = min(d_pos, d)
+                else:
+                    d_neg = min(d_neg, d)
+            if d_pos == float("inf") and d_neg == float("inf"):
+                continue
+            # un seul côté bâti -> rue probablement en bordure (parc, place) :
+            # on suppose l'autre côté au moins aussi dégagé.
+            if d_pos == float("inf"):
+                d_pos = d_neg
+            if d_neg == float("inf"):
+                d_neg = d_pos
+            widths.append(d_pos + d_neg)
+        if not widths:
+            return None
+        widths.sort()
+        w = widths[len(widths) // 2]  # médiane
+        return max(6.0, min(60.0, w))
 
     # 3) Espaces verts du 8e ------------------------------------------------
     print("\n3) Espaces verts")
@@ -573,11 +635,13 @@ def main():
                 if math.hypot(xm - tx, ym - ty) <= TREE_R_M:
                     tree_ids.add(tid)
 
+        width = street_width_m(pts)
         props = f["properties"]
         f["properties"] = {
             "nom": props.get("c_tvniv1") or props.get("n_sq_vo") or "",
             "h_bati": round(h_max, 1),
             "bearing": round(line_bearing(pts), 1),
+            "width_m": round(width, 1) if width is not None else None,
             "park_dist": round(park_d, 1) if park_d != float("inf") else None,
             "tree_n": len(tree_ids),
         }
@@ -633,6 +697,8 @@ def main():
                      and f["properties"]["park_dist"] <= COOL_DIST_M)
                  or f["properties"]["tree_n"] >= 3)
     heights = [f["properties"]["h_bati"] for f in tv_feats]
+    widths = [f["properties"]["width_m"] for f in tv_feats
+              if f["properties"]["width_m"] is not None]
     meta = {
         "arrondissement": "75008",
         "center": [48.8718, 2.3120],
@@ -660,6 +726,12 @@ def main():
         "h_bati": {
             "max": max(heights) if heights else 0,
             "mean": round(sum(heights) / len(heights), 1) if heights else 0,
+        },
+        "width_m": {
+            "min": round(min(widths), 1) if widths else 0,
+            "max": round(max(widths), 1) if widths else 0,
+            "mean": round(sum(widths) / len(widths), 1) if widths else 0,
+            "n": len(widths),
         },
     }
     with open(os.path.join(DATA_DIR, "meta.json"), "w", encoding="utf-8") as fh:
