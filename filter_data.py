@@ -183,6 +183,30 @@ def centroid(geom):
     return xs / n, ys / n
 
 
+def line_bearing(pts):
+    """Orientation moyenne (cap 0-180°, non orientée) d'une polyligne.
+
+    On moyenne les directions des segments (pondérées par leur longueur) via la
+    technique de l'angle doublé, car une rue et son inverse ont le même axe.
+    0° = Nord-Sud, 90° = Est-Ouest.
+    """
+    sx = sy = 0.0
+    for i in range(len(pts) - 1):
+        ax, ay = to_m(pts[i][0], pts[i][1])
+        bx, by = to_m(pts[i + 1][0], pts[i + 1][1])
+        dx, dy = bx - ax, by - ay
+        length = math.hypot(dx, dy)
+        if length == 0:
+            continue
+        ang = math.atan2(dx, dy)          # 0 = Nord, 90° = Est
+        sx += length * math.cos(2 * ang)
+        sy += length * math.sin(2 * ang)
+    if sx == 0 and sy == 0:
+        return 0.0
+    bearing = math.degrees(math.atan2(sy, sx)) / 2.0
+    return bearing % 180.0
+
+
 def dist_point_seg_m(px, py, ax, ay, bx, by):
     """Distance (m) d'un point P au segment AB, le tout en coordonnées projetées (m)."""
     dx, dy = bx - ax, by - ay
@@ -428,6 +452,7 @@ def main():
         f["properties"] = {
             "nom": props.get("c_tvniv1") or props.get("n_sq_vo") or "",
             "h_bati": round(h_max, 1),
+            "bearing": round(line_bearing(pts), 1),
             "cool": bool(cool_d <= COOL_DIST_M),
             "cool_dist": round(cool_d, 1) if cool_d != float("inf") else None,
         }

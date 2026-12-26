@@ -28,6 +28,7 @@ const ALGO = {
   shadeMin: 2,        // modificateur d'ombre minimal (rue à l'ombre)
   shadeSpan: 10,      // amplitude ombre -> plein soleil (shadeMin+shadeSpan = +12 midi)
   streetWidthM: 16,   // largeur indicative de rue pour la part d'ombre portée
+  crossMin: 0.55,     // ombrage résiduel quand le soleil est dans l'axe de la rue
   sunPeakHour: 14,    // midi solaire approx. (été, heure légale)
   sunMaxElevDeg: 62,  // élévation solaire maxi (été à Paris)
   dayWidth: 6.8,      // demi-amplitude de la course solaire (lissage jour)
@@ -73,25 +74,44 @@ function sunStrength(hour) {
 
 /* =============================== Algorithme ============================== */
 /**
- * Modificateur d'ombre — modèle CONTINU (pas de bascule brutale).
+ * Modificateur d'ombre — modèle CONTINU, orienté (rue-canyon).
  *
- * 1. Part de soleil `exposure` ∈ [0,1] : on compare la longueur de l'ombre
- *    portée par le bâti voisin (h / tan(élévation)) à la largeur de rue.
- *    Ombre >= largeur -> rue entièrement à l'ombre (0) ; pas d'ombre -> 1.
- * 2. Puissance du soleil `strength` ∈ [0,1] : dépend de la hauteur du soleil.
+ * 1. Ombre portée par le bâti voisin : `h / tan(élévation)`.
+ * 2. Facteur d'orientation `cross` ∈ [crossMin, 1] : part de cette ombre qui
+ *    tombe EN TRAVERS de la rue. Dépend de l'angle entre l'axe de la rue et
+ *    l'azimut du soleil — soleil perpendiculaire à la rue -> ombre en travers
+ *    maximale (1) ; soleil dans l'axe -> la lumière s'engouffre dans le canyon,
+ *    ombrage résiduel seulement (crossMin).
+ * 3. Part de soleil `exposure` ∈ [0,1] = 1 − (ombre_en_travers / largeur).
+ * 4. Puissance du rayonnement `strength` ∈ [0,1] : hauteur du soleil.
  *
  * modificateur = shadeMin + shadeSpan · exposure · strength
  *   -> rue à l'ombre : +2 °C ; rue ouverte en plein midi : +12 °C.
- * Les deux facteurs variant continûment avec l'heure, il n'y a plus de saut
- * d'une heure à l'autre.
+ * Tous les facteurs varient continûment avec l'heure : pas de saut brutal.
  */
-function shadeModifier(hour, hBati) {
+function shadeModifier(hour, hBati, bearing) {
   const elevDeg = sunElevation(hour);
   const shadowLen = hBati > 0 ? hBati / Math.tan(elevDeg * DEG) : 0;
-  const exposure = Math.max(0, Math.min(1, 1 - shadowLen / ALGO.streetWidthM));
+
+  // Angle aigu (0-90°) entre l'axe de la rue et la direction du soleil.
+  let align = Math.abs(sunAzimuth(hour) - (bearing || 0)) % 180;
+  if (align > 90) align = 180 - align;
+  const cross = ALGO.crossMin + (1 - ALGO.crossMin) * Math.sin(align * DEG);
+
+  const exposure = Math.max(0, Math.min(1, 1 - (shadowLen * cross) / ALGO.streetWidthM));
   const strength = sunStrength(hour);
   const value = ALGO.shadeMin + ALGO.shadeSpan * exposure * strength;
-  return { value, exposure, elevDeg, sunlit: exposure * strength > 0.45 };
+  return { value, exposure, elevDeg, align, sunlit: exposure * strength > 0.45 };
+}
+
+/** Libellé d'orientation d'une rue (axe non orienté) à partir de son cap. */
+function orientationLabel(bearing) {
+  if (bearing == null) return "—";
+  const b = ((bearing % 180) + 180) % 180;
+  const dirs = [[0, "Nord-Sud"], [45, "NE-SO"], [90, "Est-Ouest"], [135, "NO-SE"], [180, "Nord-Sud"]];
+  let best = dirs[0];
+  for (const d of dirs) if (Math.abs(b - d[0]) < Math.abs(b - best[0])) best = d;
+  return best[1];
 }
 
 /** Bonus de fraîcheur, dégradé selon la distance à l'espace frais le + proche. */
@@ -104,7 +124,7 @@ function fraicheurBonus(props) {
 /** Température ressentie d'un tronçon + détail des composantes. */
 function feltTemperature(props, hour, scenario) {
   const tBase = SCENARIOS[scenario].tBase;
-  const shade = shadeModifier(hour, props.h_bati || 0);
+  const shade = shadeModifier(hour, props.h_bati || 0, props.bearing);
   const bitume = ALGO.bitume;
   const fraicheur = fraicheurBonus(props);
   const temp = tBase + shade.value + bitume - fraicheur;
@@ -187,6 +207,7 @@ function streetPopup(feature) {
     <div class="popup-row"><span class="k">Bitume</span><span>+${d.bitume.toFixed(1)} °C</span></div>
     <div class="popup-row"><span class="k">Fraîcheur</span><span>${d.fraicheur ? "-" + d.fraicheur.toFixed(1) : "0.0"} °C</span></div>
     <hr style="border:none;border-top:1px solid #ddd;margin:6px 0" />
+    <div class="popup-row"><span class="k">Orientation de la rue</span><span>${orientationLabel(p.bearing)}</span></div>
     <div class="popup-row"><span class="k">Hauteur bâti voisin</span><span>${(p.h_bati || 0).toFixed(0)} m</span></div>
     ${p.cool_dist != null ? `<div class="popup-row"><span class="k">Espace frais le + proche</span><span>${p.cool_dist} m</span></div>` : ""}
   `;
