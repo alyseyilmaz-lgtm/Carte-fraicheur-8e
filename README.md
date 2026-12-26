@@ -140,6 +140,20 @@ scénario courants) et on la pondère par la **vulnérabilité du public**
 **score 0–100**. Les marqueurs les plus exposés reçoivent un **anneau rouge /
 orange** et un classement **« Priorités canicule »** s'affiche dans le panneau.
 
+### Ombrières — test « et si ? » (aide à la décision)
+
+On peut **poser une voile d'ombrage** (ombrière) sur n'importe quel tronçon :
+clic sur la rue → bouton **« Poser une ombrière ici »**. Le tronçon bascule alors
+en **ombre** (le soleil direct est bloqué, comme sous une voile) et la carte
+**recalcule le ressenti** — rue, classement de vulnérabilité des écoles/crèches
+proches, et une synthèse **« baisse moyenne −X °C »**. Les rues équipées sont
+soulignées d'un **liseré cyan** (réseau de « parcours frais »). Inspiré de
+l'expérimentation **rue Jomard (19e)** : la bonne cible est une rue **large,
+exposée, pauvre en arbres**, et surtout **sur le trajet des enfants** vers une
+école ou une crèche — l'outil aide à chaîner des tronçons en parcours continu
+plutôt qu'à ombrager des points isolés. C'est une **estimation** : l'ombrière
+apporte l'ombre, pas l'évapotranspiration d'un arbre.
+
 > **Pourquoi un modèle continu ?** La version initiale classait chaque rue en
 > « ensoleillée » (+12 °C) ou « ombragée » (+2 °C) de façon binaire : quand le
 > soleil baissait d'une heure à l'autre, des rues basculaient d'un coup d'une

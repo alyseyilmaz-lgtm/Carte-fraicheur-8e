@@ -172,12 +172,16 @@ function fraicheurBonus(props) {
 function feltTemperature(props, hour, scenario) {
   const sc = SCENARIOS[scenario];
   const tBase = sc.tBase;
-  const shade = shadeModifier(hour, props.h_bati || 0, props.bearing, props.width_m);
+  let shade = shadeModifier(hour, props.h_bati || 0, props.bearing, props.width_m);
+  // Scénario « ombrière » : une voile tendue bloque le soleil direct -> la rue
+  // bascule en ombre (modificateur minimal), quelle que soit l'heure.
+  const ombriere = !!(state.ombrieres && props._id != null && state.ombrieres.has(props._id));
+  if (ombriere) shade = { ...shade, value: ALGO.shadeMin, exposure: 0, sunlit: false, ombriere: true };
   const bitume = ALGO.bitume;
   const fraicheur = fraicheurBonus(props);
   const humidity = humidexSurcharge(tBase, sc.rh);
   const temp = tBase + shade.value + bitume - fraicheur + humidity;
-  return { temp, tBase, shade, bitume, fraicheur, humidity, rh: sc.rh };
+  return { temp, tBase, shade, bitume, fraicheur, humidity, rh: sc.rh, ombriere };
 }
 
 /* =============================== Couleurs ================================ */
@@ -267,6 +271,11 @@ map.createPane("shadows");
 map.getPane("shadows").style.zIndex = 350;
 map.getPane("shadows").style.pointerEvents = "none";
 
+// Liseré des rues équipées d'ombrières : juste SOUS les rues colorées.
+map.createPane("ombrieres");
+map.getPane("ombrieres").style.zIndex = 390;
+map.getPane("ombrieres").style.pointerEvents = "none";
+
 // Noms de rues / lieux : calque d'étiquettes au-dessus des rues colorées mais
 // sous les marqueurs. Esri affiche de plus en plus de noms à mesure qu'on zoome.
 map.createPane("labels");
@@ -281,6 +290,8 @@ state.layers.labels = L.tileLayer(
 function streetStyle(feature) {
   const d = feltTemperature(feature.properties, state.hour, state.scenario);
   feature.properties._temp = d.temp;
+  // Rue équipée d'une ombrière : trait pointillé par-dessus la couleur.
+  const dash = d.ombriere ? { dashArray: "1 7" } : {};
   if (state.mode === "shade") {
     // Couleur = part de soleil effective ; au soleil = trait plus marqué.
     const sun = d.shade.exposure * d.shade.strength;
@@ -289,26 +300,34 @@ function streetStyle(feature) {
       weight: 3 + 3 * sun,
       opacity: 0.95,
       lineCap: "round",
+      ...dash,
     };
   }
-  return { color: colorForTemp(d.temp), weight: 5, opacity: 0.9, lineCap: "round" };
+  return { color: colorForTemp(d.temp), weight: 5, opacity: 0.9, lineCap: "round", ...dash };
 }
 
 function streetPopup(feature) {
   const p = feature.properties;
   const d = feltTemperature(p, state.hour, state.scenario);
   const expoPct = Math.round(d.shade.exposure * 100);
-  const tag = d.shade.sunlit
-    ? '<span class="tag sun">Ensoleillée</span>'
-    : (d.shade.exposure < 0.25
-        ? '<span class="tag shade">Ombragée</span>'
-        : '<span class="tag part">Mi-ombre</span>');
+  const tag = d.ombriere
+    ? '<span class="tag ombr">☂️ Ombrière posée</span>'
+    : (d.shade.sunlit
+        ? '<span class="tag sun">Ensoleillée</span>'
+        : (d.shade.exposure < 0.25
+            ? '<span class="tag shade">Ombragée</span>'
+            : '<span class="tag part">Mi-ombre</span>'));
   const cool = d.fraicheur > 0 ? ' <span class="tag cool">Près d\'un espace frais</span>' : "";
+  // Gain potentiel d'une ombrière = ressenti actuel - ressenti sous voile.
+  const gain = ombriereGain(p);
+  const btn = d.ombriere
+    ? `<button class="ombr-btn on" onclick="toggleOmbriere(${p._id})">✕ Retirer l'ombrière</button>`
+    : `<button class="ombr-btn" onclick="toggleOmbriere(${p._id})">☂️ Poser une ombrière ici${gain > 0.3 ? ` <small>(−${gain.toFixed(1)} °C)</small>` : ""}</button>`;
   return `
     <div class="popup-title">Tronçon de rue ${tag}${cool}</div>
     <div class="popup-temp" style="color:${colorForTemp(d.temp)}">${d.temp.toFixed(1)} °C ressentis</div>
     <div class="popup-row"><span class="k">Base météo</span><span>${d.tBase} °C</span></div>
-    <div class="popup-row"><span class="k">Ombre / soleil</span><span>+${d.shade.value.toFixed(1)} °C <small>(${expoPct}% au soleil)</small></span></div>
+    <div class="popup-row"><span class="k">Ombre / soleil</span><span>+${d.shade.value.toFixed(1)} °C <small>(${d.ombriere ? "sous voile" : expoPct + "% au soleil"})</small></span></div>
     <div class="popup-row"><span class="k">Bitume</span><span>+${d.bitume.toFixed(1)} °C</span></div>
     <div class="popup-row"><span class="k">Humidité (humidex)</span><span>+${d.humidity.toFixed(1)} °C <small>(${d.rh}% HR)</small></span></div>
     <div class="popup-row"><span class="k">Fraîcheur</span><span>${d.fraicheur ? "-" + d.fraicheur.toFixed(1) : "0.0"} °C</span></div>
@@ -318,7 +337,15 @@ function streetPopup(feature) {
     <div class="popup-row"><span class="k">Hauteur bâti voisin</span><span>${(p.h_bati || 0).toFixed(0)} m</span></div>
     <div class="popup-row"><span class="k">Parc / eau le + proche</span><span>${p.park_dist != null ? p.park_dist + " m" : "> 30 m"}</span></div>
     <div class="popup-row"><span class="k">Arbres à proximité</span><span>${p.tree_n || 0}</span></div>
+    ${btn}
   `;
+}
+
+// Gain (°C) qu'apporte (ou qu'apporterait) une ombrière sur ce tronçon, à
+// l'heure/scénario courants : écart entre l'ensoleillement réel et l'ombre.
+function ombriereGain(props) {
+  const sun = shadeModifier(state.hour, props.h_bati || 0, props.bearing, props.width_m);
+  return Math.max(0, sun.value - ALGO.shadeMin);
 }
 
 /* -------------------- Équipements sensibles à la chaleur ---------------- */
@@ -538,6 +565,10 @@ async function init() {
       ]);
 
     state.troncons = troncons;
+    // Identifiant stable par tronçon (pour les ombrières) + index des couches.
+    troncons.features.forEach((f, i) => { f.properties._id = i; });
+    state.ombrieres = new Set();   // ids des tronçons équipés d'une ombrière
+    state.streetLayers = {};       // _id -> couche Leaflet (pour MAJ du popup)
     // Point représentatif (milieu) de chaque tronçon, pour retrouver vite la
     // rue la plus proche d'un équipement (score de vulnérabilité).
     state.tronconPts = troncons.features.map((f) => {
@@ -599,10 +630,16 @@ async function init() {
     });
     state.layers.shadow = new ShadowLayer(buildings);
 
+    // Liseré cyan sous les rues équipées d'ombrières (réseau « parcours frais »).
+    state.layers.ombriereCasing = L.layerGroup([], { pane: "ombrieres" }).addTo(map);
+
     // Rues colorées par chaleur ressentie (au-dessus des zones)
     state.layers.heat = L.geoJSON(troncons, {
       style: streetStyle,
-      onEachFeature: (f, l) => l.bindPopup(() => streetPopup(f)),
+      onEachFeature: (f, l) => {
+        state.streetLayers[f.properties._id] = l;
+        l.bindPopup(() => streetPopup(f));
+      },
     }).addTo(map);
 
     // Arbres remarquables
@@ -720,7 +757,69 @@ function refreshHeat() {
   if (state.layers.shadow) state.layers.shadow.setHour(state.hour);
   updateSunInfo();
   computeVulnerability();
+  updateOmbriereReadout();
 }
+
+/* ----------------------- Ombrières (test « et si ? ») ------------------- */
+// Pose / retire une voile d'ombrage sur un tronçon et recalcule tout.
+function toggleOmbriere(id) {
+  if (!state.ombrieres) return;
+  if (state.ombrieres.has(id)) state.ombrieres.delete(id);
+  else state.ombrieres.add(id);
+  rebuildOmbriereCasing();
+  refreshHeat();
+  // Rafraîchit le popup ouvert du tronçon concerné.
+  const l = state.streetLayers[id];
+  if (l && l.isPopupOpen && l.isPopupOpen()) l.setPopupContent(streetPopup(l.feature));
+}
+window.toggleOmbriere = toggleOmbriere;
+
+// Redessine le liseré cyan sous les rues équipées.
+function rebuildOmbriereCasing() {
+  const g = state.layers.ombriereCasing;
+  if (!g) return;
+  g.clearLayers();
+  if (!state.ombrieres.size) return;
+  for (const f of state.troncons.features) {
+    if (!state.ombrieres.has(f.properties._id)) continue;
+    g.addLayer(L.geoJSON(f, {
+      pane: "ombrieres",
+      interactive: false,
+      style: { color: "#36d6e6", weight: 11, opacity: 0.55, lineCap: "round" },
+    }));
+  }
+}
+
+// Panneau de synthèse : nb d'ombrières + baisse moyenne du ressenti.
+function updateOmbriereReadout() {
+  const box = document.getElementById("ombrInfo");
+  if (!box) return;
+  const ids = state.ombrieres ? [...state.ombrieres] : [];
+  if (!ids.length) {
+    box.innerHTML = '<span class="ombr-empty">Cliquez une rue puis « Poser une ombrière » pour tester son effet.</span>';
+    return;
+  }
+  let sum = 0;
+  for (const id of ids) {
+    const pt = state.tronconPts.find((t) => t.props._id === id);
+    if (pt) sum += ombriereGain(pt.props);
+  }
+  const avg = sum / ids.length;
+  box.innerHTML =
+    `<b>${ids.length}</b> ombrière${ids.length > 1 ? "s" : ""} posée${ids.length > 1 ? "s" : ""} · ` +
+    `baisse moyenne du ressenti <b>−${avg.toFixed(1)} °C</b> ` +
+    `<small>(à ${state.hour} h, scénario courant)</small> ` +
+    `<button class="ombr-reset" onclick="resetOmbrieres()">Tout retirer</button>`;
+}
+
+function resetOmbrieres() {
+  if (!state.ombrieres) return;
+  state.ombrieres.clear();
+  rebuildOmbriereCasing();
+  refreshHeat();
+  map.closePopup();
+}
+window.resetOmbrieres = resetOmbrieres;
 
 function updateSunInfo() {
   document.getElementById("sunElev").textContent = `${sunElevation(state.hour).toFixed(0)}°`;
