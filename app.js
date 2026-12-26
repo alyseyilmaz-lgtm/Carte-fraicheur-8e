@@ -183,13 +183,27 @@ function buildLegendGradient() {
 const map = L.map("map", { zoomControl: true, preferCanvas: true })
   .setView([48.8718, 2.3120], 14);
 
-L.tileLayer("https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png", {
-  attribution:
-    '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> ' +
-    '&copy; <a href="https://carto.com/attributions">CARTO</a>',
-  subdomains: "abcd",
-  maxZoom: 20,
-}).addTo(map);
+// Fond de carte épuré, gris clair, sans clé API (Esri World Light Gray Canvas).
+L.tileLayer(
+  "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+  {
+    attribution:
+      'Fond &copy; <a href="https://www.esri.com/">Esri</a>, HERE, Garmin, ' +
+      '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+    maxZoom: 19,
+    maxNativeZoom: 16,
+  },
+).addTo(map);
+
+// Noms de rues / lieux : calque d'étiquettes au-dessus des rues colorées mais
+// sous les marqueurs. Esri affiche de plus en plus de noms à mesure qu'on zoome.
+map.createPane("labels");
+map.getPane("labels").style.zIndex = 450;
+map.getPane("labels").style.pointerEvents = "none";
+state.layers.labels = L.tileLayer(
+  "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}",
+  { pane: "labels", maxZoom: 19, maxNativeZoom: 16, opacity: 0.9 },
+).addTo(map);
 
 /* ----------------------------- Styles couches --------------------------- */
 function streetStyle(feature) {
@@ -443,6 +457,7 @@ document.querySelectorAll('input[name="scenario"]').forEach((r) =>
   }));
 
 const toggles = {
+  layLabels: "labels",
   layHeat: "heat", layGreen: "green", layIlot: "ilot", layTree: "tree",
   layCanopee: "canopee", layFontaine: "fontaine", layRefuge: "refuge",
   layMaternelle: "maternelle", layElementaire: "elementaire",
