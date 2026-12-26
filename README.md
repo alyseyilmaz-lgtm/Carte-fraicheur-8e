@@ -43,9 +43,19 @@ Le script `filter_data.py` (Python 3 **sans dépendance**) :
 RAW_DIR=/chemin/vers/mes/geojson python3 filter_data.py
 ```
 
+Le script récupère aussi, filtrés côté serveur sur le code postal `75008`, les
+**équipements accueillant des publics sensibles à la chaleur** (jeu de données
+`lieux-municipaux`) : écoles maternelles, écoles élémentaires, crèches et
+haltes-garderies, et établissements pour personnes âgées / seniors.
+
+> Si un fichier brut local est absent, le script télécharge automatiquement la
+> source officielle correspondante : il fonctionne donc même sans les fichiers
+> d'origine.
+
 Sorties dans `data/` : `arrondissement_8e.geojson`, `troncon_8e.geojson`,
 `espaces_verts_8e.geojson`, `ilots_fraicheur_8e.geojson`, `arbres_8e.geojson`,
-`meta.json`.
+`ecoles_maternelles_8e.geojson`, `ecoles_elementaires_8e.geojson`,
+`petite_enfance_8e.geojson`, `seniors_8e.geojson`, `meta.json`.
 
 ## 🌡️ Modèle de chaleur ressentie
 
@@ -77,8 +87,13 @@ chaud)**. Un clic sur une rue détaille le calcul.
 - **Slider Heure** : 08 h → 20 h (pas de 1 h).
 - **Scénario météo** : Normal / Canicule.
 - **Position du soleil** simulée (élévation, azimut).
-- **Calques** activables : rues (chaleur), espaces verts, îlots de fraîcheur,
-  arbres remarquables.
+- **Calques — environnement** : rues (chaleur), espaces verts, îlots de
+  fraîcheur, arbres remarquables.
+- **Calques — publics sensibles à la chaleur** : 🧸 écoles maternelles,
+  🏫 écoles élémentaires, 👶 crèches / haltes-garderies, 👵 personnes âgées /
+  seniors. Enfants et personnes âgées étant les plus vulnérables aux fortes
+  chaleurs, ces repères permettent de croiser les sites exposés avec la carte
+  thermique.
 - **Légende** et statistiques de l'arrondissement.
 
 ## ⚠️ Avertissement

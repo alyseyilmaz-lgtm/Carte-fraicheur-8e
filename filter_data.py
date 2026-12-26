@@ -24,6 +24,7 @@ Sorties (dans ./data/) :
   - meta.json                     : compteurs et paramètres
 """
 
+import gzip
 import json
 import math
 import os
@@ -49,11 +50,46 @@ SRC = {
     "espaces_verts": os.path.join(RAW_DIR, "a1fb43ec-espaces_verts.geojson"),
 }
 
+# Repli : si un fichier brut local est absent, on télécharge la source officielle.
+SRC_URL = {
+    "troncon": "troncon_voie",
+    "arbres": "arbresremarquablesparis",
+    "ilots": "ilots-de-fraicheur-espaces-verts-frais",
+    "espaces_verts": "espaces_verts",
+}
+EXPORT = ("https://opendata.paris.fr/api/explore/v2.1/catalog/datasets/"
+          "{ds}/exports/geojson")
+
 # Endpoints Paris Open Data (filtrage côté serveur => téléchargements légers)
 URL_ARR = ("https://opendata.paris.fr/api/explore/v2.1/catalog/datasets/"
            "arrondissements/exports/geojson")
 URL_BATI = ("https://opendata.paris.fr/api/explore/v2.1/catalog/datasets/"
             "volumesbatisparis/exports/geojson?where=n_ar%3D8&select=nb_pl")
+# Équipements municipaux (écoles, crèches, seniors…) du 8e, filtrés côté serveur
+URL_LIEUX = ("https://opendata.paris.fr/api/explore/v2.1/catalog/datasets/"
+             "lieux-municipaux/exports/geojson?where=address_postcode%3D%2275008%22")
+
+# Classement des catégories "lieux-municipaux" en groupes de population sensible
+# à la chaleur. Clé = groupe ; valeurs = catégories exactes du jeu de données.
+FACILITY_GROUPS = {
+    "ecole_maternelle": ["Ecoles maternelles"],
+    "ecole_elementaire": ["Ecoles élémentaires"],
+    "petite_enfance": [
+        "Crèches municipales", "Crèches associatives",
+        "Crèches municipales en gestion externalisée",
+        "Crèches familiales municipales", "Crèches familiales associatives",
+        "Crèches parentales associatives",
+        "Haltes garderies municipales", "Haltes garderies associatives",
+        "Haltes garderies municipales en gestion externalisée",
+        "Jardins d'enfants municipaux", "Jardins d'enfants associatifs",
+    ],
+    "seniors": [
+        "Clubs seniors", "Résidences autonomie", "Résidences appartements",
+        "Restaurants Émeraude",
+        "Établissements d'hébergement pour personnes âgées dépendantes (Ehpad)",
+        "Maisons des aînés et des aidants -Dispositif d'appui à la coordination (M2A-DAC)",
+    ],
+}
 
 ARRT = 8                 # arrondissement cible
 COOL_DIST_M = 30.0       # rayon de fraîcheur (m)
@@ -189,10 +225,25 @@ def load_json(path):
         return json.load(fh)
 
 
+def get_source(key):
+    """Charge une source : fichier brut local si présent, sinon API officielle."""
+    path = SRC[key]
+    if os.path.exists(path):
+        print(f"  (fichier local : {os.path.basename(path)})")
+        return load_json(path)
+    url = EXPORT.format(ds=SRC_URL[key])
+    print(f"  (fichier local absent -> téléchargement source {SRC_URL[key]})")
+    return fetch_json(url, timeout=300)
+
+
 def fetch_json(url, timeout=180):
     print(f"  -> téléchargement {url[:70]}...")
-    with urllib.request.urlopen(url, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    req = urllib.request.Request(url, headers={"Accept-Encoding": "gzip"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read()
+    if raw[:2] == b"\x1f\x8b" or resp.headers.get("Content-Encoding") == "gzip":
+        raw = gzip.decompress(raw)
+    return json.loads(raw.decode("utf-8"))
 
 
 def write_fc(name, features):
@@ -255,7 +306,7 @@ def main():
 
     # 3) Espaces verts du 8e ------------------------------------------------
     print("\n3) Espaces verts")
-    ev = load_json(SRC["espaces_verts"])
+    ev = get_source("espaces_verts")
     ev_feats = []
     for f in ev["features"]:
         props = f["properties"]
@@ -271,7 +322,7 @@ def main():
 
     # 4) Îlots de fraîcheur du 8e -------------------------------------------
     print("\n4) Îlots de fraîcheur")
-    il = load_json(SRC["ilots"])
+    il = get_source("ilots")
     il_feats = []
     for f in il["features"]:
         props = f["properties"]
@@ -288,7 +339,7 @@ def main():
 
     # 5) Arbres remarquables du 8e ------------------------------------------
     print("\n5) Arbres remarquables")
-    ar = load_json(SRC["arbres"])
+    ar = get_source("arbres")
     ar_feats = []
     for f in ar["features"]:
         props = f["properties"]
@@ -346,7 +397,7 @@ def main():
 
     # 6) Tronçons de voie du 8e + hauteur bâti + fraîcheur ------------------
     print("\n6) Tronçons de voie (rues) + calculs spatiaux")
-    tv = load_json(SRC["troncon"])
+    tv = get_source("troncon")
     tv_feats = []
     for f in tv["features"]:
         g = f.get("geometry")
@@ -383,7 +434,50 @@ def main():
         tv_feats.append(f)
     n_tv = write_fc("troncon_8e.geojson", tv_feats)
 
-    # 7) meta ---------------------------------------------------------------
+    # 7) Équipements sensibles à la chaleur (écoles, crèches, seniors) ------
+    print("\n7) Équipements municipaux du 8e (écoles, crèches, seniors)")
+    cat_to_group = {}
+    for grp, cats in FACILITY_GROUPS.items():
+        for c in cats:
+            cat_to_group[c] = grp
+    lieux = fetch_json(URL_LIEUX)
+    fac = {g: [] for g in FACILITY_GROUPS}
+    for f in lieux["features"]:
+        props = f.get("properties", {})
+        grp = cat_to_group.get(props.get("categorie"))
+        if not grp:
+            continue
+        # géométrie : certains enregistrements n'ont que latitude/longitude
+        geom = f.get("geometry")
+        if not geom or not geom.get("coordinates"):
+            lon, lat = props.get("longitude"), props.get("latitude")
+            if lon is None or lat is None:
+                continue
+            geom = {"type": "Point", "coordinates": [float(lon), float(lat)]}
+        addr = " ".join(str(props.get(k) or "").strip()
+                        for k in ("address_street", "address_postcode", "address_city")).strip()
+        fac[grp].append({
+            "type": "Feature",
+            "geometry": geom,
+            "properties": {
+                "nom": props.get("name"),
+                "categorie": props.get("categorie"),
+                "adresse": addr,
+                "url": props.get("url"),
+                "group": grp,
+            },
+        })
+    FAC_FILES = {
+        "ecole_maternelle": "ecoles_maternelles_8e.geojson",
+        "ecole_elementaire": "ecoles_elementaires_8e.geojson",
+        "petite_enfance": "petite_enfance_8e.geojson",
+        "seniors": "seniors_8e.geojson",
+    }
+    fac_counts = {}
+    for grp, fname in FAC_FILES.items():
+        fac_counts[grp] = write_fc(fname, fac[grp])
+
+    # 8) meta ---------------------------------------------------------------
     n_cool = sum(1 for f in tv_feats if f["properties"]["cool"])
     heights = [f["properties"]["h_bati"] for f in tv_feats]
     meta = {
@@ -400,6 +494,10 @@ def main():
             "ilots_fraicheur": len(il_feats),
             "arbres": len(ar_feats),
             "batiments_indexes": nb,
+            "ecoles_maternelles": fac_counts["ecole_maternelle"],
+            "ecoles_elementaires": fac_counts["ecole_elementaire"],
+            "petite_enfance": fac_counts["petite_enfance"],
+            "seniors": fac_counts["seniors"],
         },
         "h_bati": {
             "max": max(heights) if heights else 0,
